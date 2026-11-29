@@ -1,9 +1,15 @@
 // ==== Caravane =======================================================================
-// LiaisonBLE.cpp — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-29
+// LiaisonBLE.cpp — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
 #include "LiaisonBLE.h"
+#if defined(CONFIG_BLUEDROID_ENABLED)
+#include <esp_gap_ble_api.h>
+#else
+#include <host/ble_hs.h>
+#include <services/gap/ble_svc_gap.h>
+#endif
 #include "Journal.h"
 #include "Config.h"
 #include <BLEUtils.h>
@@ -40,6 +46,16 @@ void LiaisonBLE::demarrer(const char* nom) {
   BLEDevice::startAdvertising();
   _actif = true;
   journalf("Bluetooth : actif (mémoire libre %u o)\n", (unsigned)ESP.getFreeHeap());
+}
+
+void LiaisonBLE::renommer(const String& nom) {
+  if (!_actif) return;
+#if defined(CONFIG_BLUEDROID_ENABLED)
+  esp_ble_gap_set_device_name(nom.c_str());
+#else
+  ble_svc_gap_device_name_set(nom.c_str());
+#endif
+  journalf("Bluetooth : nouveau nom « %s » (annoncé à la prochaine connexion)\n", nom.c_str());
 }
 
 void LiaisonBLE::arreter() {

@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Journal.h — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-19
+// Journal.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-19
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====

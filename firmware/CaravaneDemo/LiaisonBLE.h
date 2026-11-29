@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonBLE.h — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-17
+// LiaisonBLE.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -17,6 +17,8 @@ public:
   // Arrête le Bluetooth et rend sa mémoire (nécessaire sur ESP32/V2 pour le HTTPS) ;
   // demarrer() le relance.
   void arreter();
+  // Change le nom annoncé (pris en compte à la prochaine annonce : après la déconnexion)
+  void renommer(const String& nom);
   bool actif() const { return _actif; }
   bool connecte() const { return _actif && _connecte; }
   bool lireLigne(String& ligne);      // true si une ligne complète ('\n') est arrivée

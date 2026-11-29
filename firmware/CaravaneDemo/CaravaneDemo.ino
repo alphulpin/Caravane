@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-29
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -112,6 +112,11 @@ void enregistrerReleve() {
   if (ok && !r.horodatage && nbSansHeure < 16) sansHeure[nbSansHeure++] = { index, dernierReleveMs };
   journalf("Relevé n°%lu %s (%u à publier)\n", (unsigned long)r.numero, ok ? "enregistré" : "NON enregistré",
                 releves.aPublier());
+}
+
+// Nom annoncé en Bluetooth : celui de la carte, sinon le modèle
+String nomBluetooth() {
+  return reglages.nom().length() ? reglages.nom() : String("Heltec ") + CARTE_NOM;
 }
 
 // Un relevé sous forme de ligne de la table Supabase caravane_releves : seulement les mesures
@@ -507,6 +512,7 @@ void traiterCommande(const String& ligne) {
   }
   const String avant = empreinteConfig();
   if (doc[CLE_DEFAUT] | false) reglages.reinitialiser();
+  const String nomAvant = nomBluetooth();
   reglages.definirNom(doc[CLE_NOM] | "");
   reglages.definirInactivite(doc[CLE_INACTIVITE] | 0UL);
   reglages.definirVeille(doc[CLE_VEILLE] | 0UL);
@@ -576,6 +582,7 @@ void traiterCommande(const String& ligne) {
   else if (cmd == "releve") { enregistrerReleve(); dernierEssaiPublicationMs = 0; }
   else if (cmd == "effacer_nom") reglages.effacerNom();
   else if (cmd == "effacer_releves") { releves.effacer(); nbSansHeure = 0; }
+  if (nomBluetooth() != nomAvant) ble.renommer(nomBluetooth());
 
   if (empreinteConfig() != avant) configAPublier("changement");
   ble.envoyerLigne(etatJson());
@@ -685,7 +692,7 @@ void suivreSecteur() {
 
 void reveillerEcran() {
   derniereActiviteMs = millis();
-  if (!ble.actif()) ble.demarrer(BLE_NOM_APPAREIL);
+  if (!ble.actif()) ble.demarrer(nomBluetooth().c_str());
   if (ecran.endormi()) {                             // mesure fraîche pour l'écran rallumé
     vbatMv = lireVbat();
     capteurs.lire();
@@ -729,7 +736,7 @@ void setup() {
   // laisse assez de place au chiffrement HTTPS vers Supabase (sinon « Memory allocation failed »).
   esp_bt_mem_release(ESP_BT_MODE_CLASSIC_BT);
 #endif
-  ble.demarrer(BLE_NOM_APPAREIL);
+  ble.demarrer(nomBluetooth().c_str());
   journalf("Mémoire libre après Bluetooth : %u o (bloc max %u o)\n",
                 (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
   appliquerComm();                                   // Wi-Fi et qualité d'air selon le mode
