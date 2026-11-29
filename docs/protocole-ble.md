@@ -4,7 +4,7 @@ Référence commune au firmware (`firmware/CaravaneDemo/Config.h`) et au client 
 
 ## Liaison
 - BLE (compatible Web Bluetooth : Chrome Android, page servie en https).
-- Nom annoncé : `Caravane`
+- Nom annoncé : le nom de la carte s'il est défini, sinon `Heltec V2` ou `Heltec V3` (un changement de nom est annoncé à la connexion suivante). Le client web trouve la carte par son service, quel que soit son nom.
 - Service Nordic UART : `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`
   - RX, téléphone → carte (write) : `6E400002-B5A3-F393-E0A9-E50E24DCCA9E`
   - TX, carte → téléphone (notify) : `6E400003-B5A3-F393-E0A9-E50E24DCCA9E`
