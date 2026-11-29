@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Reglages.cpp — firmware CaravaneDemo, version 0.10.3 — dernière modification : 2026-11-21
+// Reglages.cpp — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -24,7 +24,9 @@ void Reglages::charger() {
   _fuseauMin   = _nvs.getShort("tz", FUSEAU_DEFAUT_MIN);
   _releveS     = _nvs.getULong("releve", RELEVE_DEFAUT_S);
   _journal     = _nvs.getBool("journal", true);
-  if (_nvs.getBytesLength("etal") == Etalonnage::TAILLE) _nvs.getBytes("etal", _etal.donnees(), Etalonnage::TAILLE);
+  size_t tailleEtal = _nvs.getBytesLength("etal");   // les versions précédentes avaient 6 grandeurs
+  if (tailleEtal && tailleEtal <= Etalonnage::TAILLE && tailleEtal % sizeof(Etalon) == 0)
+    _nvs.getBytes("etal", _etal.donnees(), tailleEtal);
   else if (_nvs.isKey("tcorr")) _etal.definir(G_TEMP, 1.0f, _nvs.getShort("tcorr", 0) / 10.0f);   // ancienne correction
   _numero      = _nvs.getULong("numero", 0);
   _comm        = (ModeComm)_nvs.getUChar("comm", (uint8_t)ModeComm::Aucun);

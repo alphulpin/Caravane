@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Etalonnage.h — firmware CaravaneDemo, version 0.10.3 — dernière modification : 2026-11-17
+// Etalonnage.h — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -10,7 +10,7 @@
 #pragma once
 #include <Arduino.h>
 
-enum Grandeur : uint8_t { G_TEMP, G_HUM, G_PRESS, G_ECO2, G_TVOC, G_VBAT, G_NOMBRE };
+enum Grandeur : uint8_t { G_TEMP, G_HUM, G_PRESS, G_ECO2, G_TVOC, G_VBAT, G_BAT12, G_NOMBRE };
 
 struct Etalon {
   float pente = 1.0f;
@@ -20,7 +20,7 @@ struct Etalon {
 
 // Codes = clés JSON des mesures (identiques dans Supabase et sur le téléphone)
 inline const char* codeGrandeur(uint8_t g) {
-  static const char* codes[G_NOMBRE] = { "temp_c", "hum_pct", "press_hpa", "eco2_ppm", "tvoc_ppb", "vbat_mv" };
+  static const char* codes[G_NOMBRE] = { "temp_c", "hum_pct", "press_hpa", "eco2_ppm", "tvoc_ppb", "vbat_mv", "bat12_mv" };
   return g < G_NOMBRE ? codes[g] : "";
 }
 inline int grandeurDepuisCode(const char* code) {
@@ -29,8 +29,10 @@ inline int grandeurDepuisCode(const char* code) {
 }
 
 // Bornes acceptées (protection contre une faute de frappe)
-constexpr float PENTE_MIN = 0.5f, PENTE_MAX = 2.0f;
-constexpr float DECALAGE_MAX[G_NOMBRE] = { 10.0f, 20.0f, 50.0f, 500.0f, 500.0f, 500.0f };
+// (pente jusqu'à 20 pour le pont diviseur, dont la pente est le rapport du pont)
+constexpr float PENTE_MIN[G_NOMBRE] = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.1f };
+constexpr float PENTE_MAX[G_NOMBRE] = { 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 20.0f };
+constexpr float DECALAGE_MAX[G_NOMBRE] = { 10.0f, 20.0f, 50.0f, 500.0f, 500.0f, 500.0f, 2000.0f };
 
 class Etalonnage {
 public:
@@ -41,7 +43,7 @@ public:
   // Renvoie true si la valeur a changé
   bool definir(uint8_t g, float pente, float decalage) {
     if (g >= G_NOMBRE || isnan(pente) || isnan(decalage)) return false;
-    pente = constrain(pente, PENTE_MIN, PENTE_MAX);
+    pente = constrain(pente, PENTE_MIN[g], PENTE_MAX[g]);
     decalage = constrain(decalage, -DECALAGE_MAX[g], DECALAGE_MAX[g]);
     pente = roundf(pente * 10000.0f) / 10000.0f;       // 4 décimales
     decalage = roundf(decalage * 100.0f) / 100.0f;     // 2 décimales

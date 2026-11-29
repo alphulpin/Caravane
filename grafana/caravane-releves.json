@@ -73,8 +73,8 @@
           "type": "grafana-postgresql-datasource",
           "uid": "${DS_SUPABASE}"
         },
-        "query": "select libelle || coalesce(' (' || unite || ')', '') as __text, code as __value\nfrom caravane_grandeurs g\nwhere exists (select 1 from caravane_releves r where r.valeurs ? g.code)\norder by ordre",
-        "definition": "select libelle || coalesce(' (' || unite || ')', '') as __text, code as __value\nfrom caravane_grandeurs g\nwhere exists (select 1 from caravane_releves r where r.valeurs ? g.code)\norder by ordre",
+        "query": "select __text, __value from (\n  select distinct on (s.grandeur) s.libelle || coalesce(' (' || s.unite || ')', '') as __text,\n         s.grandeur as __value, coalesce(g.ordre, 999) as ordre\n  from caravane_series s\n  left join caravane_grandeurs g on g.code = regexp_replace(s.grandeur, '_[0-9]+$', '')\n  where s.appareil in ($carte) and s.horodatage > now() - interval '90 days'\n  order by s.grandeur, s.horodatage desc) x\norder by ordre, __value",
+        "definition": "select __text, __value from (\n  select distinct on (s.grandeur) s.libelle || coalesce(' (' || s.unite || ')', '') as __text,\n         s.grandeur as __value, coalesce(g.ordre, 999) as ordre\n  from caravane_series s\n  left join caravane_grandeurs g on g.code = regexp_replace(s.grandeur, '_[0-9]+$', '')\n  where s.appareil in ($carte) and s.horodatage > now() - interval '90 days'\n  order by s.grandeur, s.horodatage desc) x\norder by ordre, __value",
         "refresh": 1,
         "multi": true,
         "includeAll": true,

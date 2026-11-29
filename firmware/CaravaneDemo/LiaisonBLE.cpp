@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonBLE.cpp — firmware CaravaneDemo, version 0.10.3 — dernière modification : 2026-11-19
+// LiaisonBLE.cpp — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -11,7 +11,7 @@
 #include <BLE2902.h>
 #endif
 
-static const size_t TAMPON_MAX = 1024;   // une ligne de réglage Supabase peut dépasser 512 octets
+static const size_t TAMPON_MAX = 4096;   // la liste des capteurs (8 capteurs, étalonnage) peut dépasser 1 Ko
 static const size_t TAILLE_NOTIFICATION = 20;   // sûr quel que soit le MTU négocié
 
 void LiaisonBLE::demarrer(const char* nom) {

@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.10.3 — dernière modification : 2026-11-21
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -34,7 +34,7 @@
 #include "Ecran.h"
 #include "LiaisonBLE.h"
 #include "Batterie.h"
-#include "Environnement.h"
+#include "Capteurs.h"
 #include "Reseau.h"
 #include "Releves.h"
 
@@ -42,7 +42,7 @@ Reglages reglages;
 Ecran ecran;
 LiaisonBLE ble;
 Batterie batterie;
-Environnement env;
+Capteurs capteurs;
 Reseau reseau;
 Releves releves;
 Lora lora;
@@ -94,20 +94,18 @@ void daterRelevesSansHeure() {
 }
 
 void enregistrerReleve() {
-  env.lire();
-  journalln(env.diagnostic());
+  capteurs.lire();
+  journalf("Capteurs : %s\n", capteurs.diagnostic().c_str());
   vbatMv = lireVbat();
-  const Mesures& m = env.mesures();
   Releve r = {};
   r.numero      = reglages.prochainNumero();
   r.horodatage  = Horloge::valide() ? (uint32_t)Horloge::epoch() : 0;
-  r.temp_c10    = isnan(m.temperatureC) ? INT16_MIN : (int16_t)lroundf(m.temperatureC * 10);
-  r.hum_c10     = isnan(m.humiditePct) ? 0xFFFF : (uint16_t)lroundf(m.humiditePct * 10);
-  r.press_hpa10 = isnan(m.pressionHpa) ? 0xFFFF : (uint16_t)lroundf(m.pressionHpa * 10);
-  r.eco2_ppm    = m.eco2Ppm;
-  r.tvoc_ppb    = m.tvocPpb;
-  r.vbat_mv     = Batterie::disponible() ? vbatMv : 0;
   r.drapeaux    = surSecteur ? Releve::SECTEUR : 0;
+  // Une voie par grandeur publiée de chaque capteur présent (voir Capteurs.h)
+  for (uint8_t i = 0; i < capteurs.nombre(); i++)
+    for (uint8_t g = 0; g < G_NOMBRE; g++)
+      r.mettre(voie(g, i, !capteurs.principal(i, g)), capteurs.valeur(i, g), echelleGrandeur(g));
+  if (Batterie::disponible() && vbatMv) r.mettre(voie(G_VBAT, 0, false), vbatMv, 1);
   uint16_t index = 0;
   bool ok = releves.ajouter(r, &index);
   dernierReleveMs = millis();
@@ -128,11 +126,11 @@ void ajouterLigne(JsonArray lignes, const Releve& r) {
   if (r.horodatage) o["mesure_le"] = Horloge::iso8601(r.horodatage); else o["mesure_le"] = nullptr;
   o["secteur"]   = r.secteur();
   JsonObject v = o["valeurs"].to<JsonObject>();
-  if (r.temp_c10 != INT16_MIN) v["temp_c"]    = r.temp_c10 / 10.0;
-  if (r.hum_c10 != 0xFFFF)     v["hum_pct"]   = r.hum_c10 / 10.0;
-  if (r.press_hpa10 != 0xFFFF) v["press_hpa"] = r.press_hpa10 / 10.0;
-  if (r.eco2_ppm)            { v["eco2_ppm"]  = r.eco2_ppm; v["tvoc_ppb"] = r.tvoc_ppb; }
-  if (r.vbat_mv)               v["vbat_mv"]   = r.vbat_mv;
+  for (uint8_t k = 0; k < r.nb && k < RELEVE_VOIES_MAX; k++) {
+    float e = echelleGrandeur(grandeurDeVoie(r.voies[k]));
+    if (e == 1.0f) v[cleDeVoie(r.voies[k])] = r.valeurs[k];
+    else v[cleDeVoie(r.voies[k])] = r.valeurs[k] / e;
+  }
 }
 
 // Après un échec d'envoi : nouvel essai rapide (10 s) les 3 premières fois, puis toutes les minutes
@@ -209,10 +207,16 @@ void publierLora() {
   Releve r;
   uint16_t index;
   if (!releves.dernier(r, index)) return;
-  uint8_t trame[80];
+  uint8_t trame[96];
   size_t n = trameReleve(r, trame);
   bool avecConfig = configLoraAEnvoyer(enCycleRapide ? reglages.veilleS() : reglages.releveS());
-  if (avecConfig) n += ajouterConfigLora(trame + n);
+  if (avecConfig) {
+    // La configuration n'est jointe que si la trame reste dans la limite du débit actuel
+    // (51 octets au plus lent) ; sinon elle attend un relevé plus court ou un débit plus rapide.
+    size_t c = ajouterConfigLora(trame + n);
+    if (n + c <= lora.chargeMax()) n += c;
+    else { avecConfig = false; journalln("LoRa : configuration reportée (trame trop longue à ce débit)"); }
+  }
   if (!lora.envoyer(trame, n, avecConfig ? 2 : 1)) return;
   if (avecConfig) configLoraEnvoyee();
   if (!reglages.wifiActif()) releves.marquerPublies(&index, 1);
@@ -223,12 +227,11 @@ void publierLora() {
 // et une fois par jour (battement de cœur). Jamais de secret (mot de passe Wi-Fi, clé Supabase).
 // La marque « à publier » est gardée en flash : un changement fait hors connexion part plus tard.
 
+// Étalonnage hors capteurs de la liste : tension LiPo de la carte (V3)
 void ajouterEtalonnage(JsonObject e) {
-  for (uint8_t g = 0; g < G_NOMBRE; g++) {
-    JsonObject o = e[codeGrandeur(g)].to<JsonObject>();
-    o["pente"]    = reglages.etalonnage()[g].pente;
-    o["decalage"] = reglages.etalonnage()[g].decalage;
-  }
+  JsonObject o = e[codeGrandeur(G_VBAT)].to<JsonObject>();
+  o["pente"]    = reglages.etalonnage()[G_VBAT].pente;
+  o["decalage"] = reglages.etalonnage()[G_VBAT].decalage;
 }
 
 // Contenu de la configuration (sert aussi d'empreinte pour détecter un changement)
@@ -244,11 +247,12 @@ void remplirConfig(JsonObject c) {
   c["veille_s"]     = reglages.veilleS();
   c["tz_min"]       = reglages.fuseauMin();
   c["journal"]      = reglages.journal();
-  ajouterEtalonnage(c["etalonnage"].to<JsonObject>());
-  JsonObject cap = c["capteurs"].to<JsonObject>();
-  cap["temp_hum"] = env.nomTH();
-  cap["bmp280"]   = env.mesures().bmpOk;
-  cap["ccs811"]   = env.mesures().ccsOk;
+  if (Batterie::disponible() && !reglages.etalonnage()[G_VBAT].parDefaut()) {
+    JsonObject e = c["etalonnage"][codeGrandeur(G_VBAT)].to<JsonObject>();
+    e["pente"] = reglages.etalonnage()[G_VBAT].pente;
+    e["decalage"] = reglages.etalonnage()[G_VBAT].decalage;
+  }
+  capteurs.versJson(c["capteurs"].to<JsonArray>(), false);
   JsonObject b = c["broches"].to<JsonObject>();
   b["sda"] = reglages.capteursSda();
   b["scl"] = reglages.capteursScl();
@@ -405,13 +409,14 @@ void publierConfig() {
 // ---------- État pour le téléphone ----------
 
 void ajouterMesures(JsonDocument& doc) {
-  const Mesures& m = env.mesures();
   doc[CLE_SECTEUR] = surSecteur;
   if (Batterie::disponible()) doc[CLE_VBAT] = vbatMv;
-  if (!isnan(m.temperatureC)) doc[CLE_TEMP]     = arrondi1(m.temperatureC);
-  if (!isnan(m.humiditePct))  doc[CLE_HUMIDITE] = arrondi1(m.humiditePct);
-  if (!isnan(m.pressionHpa))  doc[CLE_PRESSION] = arrondi1(m.pressionHpa);
-  if (m.eco2Ppm) { doc[CLE_ECO2] = m.eco2Ppm; doc[CLE_TVOC] = m.tvocPpb; }
+  // Valeurs principales (premier capteur de chaque grandeur), pour l'affichage simple
+  const uint8_t gs[] = { G_TEMP, G_HUM, G_PRESS, G_ECO2, G_TVOC, G_BAT12 };
+  for (uint8_t g : gs) {
+    float v = capteurs.principale(g);
+    if (!isnan(v)) doc[codeGrandeur(g)] = echelleGrandeur(g) == 1.0f ? roundf(v) : arrondi1(v);
+  }
 }
 
 // État complet de la carte, renvoyé au téléphone à la connexion, après chaque commande
@@ -473,13 +478,11 @@ String etatJson() {
   d["sda"] = DEFAUT_CAPTEURS_SDA;
   d["scl"] = DEFAUT_CAPTEURS_SCL;
   d["secteur"] = DEFAUT_SECTEUR;
+  capteurs.versJson(doc["capteurs_liste"].to<JsonArray>(), true);
   JsonObject c = doc["capteurs"].to<JsonObject>();
-  c["temp_hum"] = env.nomTH();
-  c["bmp280"] = env.mesures().bmpOk;
-  c["ccs811"] = env.mesures().ccsOk;
   JsonArray i2c = c["i2c"].to<JsonArray>();
   const uint8_t* liste;
-  uint8_t nb = env.adresses(liste);
+  uint8_t nb = capteurs.adresses(liste);
   for (uint8_t i = 0; i < nb; i++) { char a[6]; snprintf(a, sizeof(a), "0x%02X", liste[i]); i2c.add(a); }
   if (redemarrageRequis) doc["redemarrage_requis"] = true;
   String sortie;
@@ -491,7 +494,7 @@ String etatJson() {
 void appliquerComm() {
   if (reglages.wifiActif()) reseau.demarrer(reglages.wifiSsid(), reglages.wifiMdp());
   else reseau.arreter();
-  env.activerQualiteAir(capteurChaud());
+  capteurs.activerQualiteAir(capteurChaud());
 }
 
 // Traite une ligne JSON venue du téléphone. Champ absent, vide ou nul = pas de changement.
@@ -514,18 +517,32 @@ void traiterCommande(const String& ligne) {
     journalf("Journal série %s\n", reglages.journal() ? "activé" : "désactivé");
     journalActif() = reglages.journal();
   }
+  // Étalonnage par grandeur (forme des versions précédentes) : LiPo de la carte, ou capteur
+  // principal de la grandeur. La liste des capteurs porte désormais son propre étalonnage.
   JsonObject etal = doc[CLE_ETALONNAGE];
   bool etalChange = false;
   for (JsonPair p : etal) {
     int g = grandeurDepuisCode(p.key().c_str());
     if (g < 0) continue;
     JsonObject v = p.value();
-    const Etalon& e = reglages.etalonnage()[g];
-    float pente = v["pente"].is<float>() ? v["pente"].as<float>() : e.pente;
-    float decalage = v["decalage"].is<float>() ? v["decalage"].as<float>() : e.decalage;
-    etalChange |= reglages.definirEtalon(g, pente, decalage);
+    if (g == G_VBAT) {
+      const Etalon& e = reglages.etalonnage()[g];
+      float pente = v["pente"].is<float>() ? v["pente"].as<float>() : e.pente;
+      float decalage = v["decalage"].is<float>() ? v["decalage"].as<float>() : e.decalage;
+      etalChange |= reglages.definirEtalon(g, pente, decalage);
+      continue;
+    }
+    for (uint8_t i = 0; i < capteurs.nombre(); i++) {
+      if (!capteurs.principal(i, g)) continue;
+      const Etalon& e = capteurs.def(i).etal[g];
+      float pente = v["pente"].is<float>() ? v["pente"].as<float>() : e.pente;
+      float decalage = v["decalage"].is<float>() ? v["decalage"].as<float>() : e.decalage;
+      etalChange |= capteurs.definirEtalon(i, g, pente, decalage);
+    }
   }
-  if (etalChange) { env.lire(); vbatMv = lireVbat(); }   // valeurs corrigées tout de suite
+  // Liste des capteurs (remplace la liste entière)
+  if (doc[CLE_CAPTEURS].is<JsonArray>()) etalChange |= capteurs.depuisJson(doc[CLE_CAPTEURS].as<JsonArray>());
+  if (etalChange) { capteurs.lire(); vbatMv = lireVbat(); }   // valeurs corrigées tout de suite
   if (doc[CLE_FUSEAU].is<int>()) reglages.definirFuseau(doc[CLE_FUSEAU].as<int>());
   Horloge::regler(doc[CLE_HEURE] | (int64_t)0);
 
@@ -549,6 +566,13 @@ void traiterCommande(const String& ligne) {
 
   const String cmd = doc[CLE_CMD] | "";
   if (cmd == "scan_wifi") ble.envoyerLigne(reseau.scanner());
+  else if (cmd == "detecter") {                      // capteurs I2C trouvés, pour pré-remplir la liste
+    JsonDocument d;
+    capteurs.detecter(d["capteurs_detectes"].to<JsonArray>());
+    String l;
+    serializeJson(d, l);
+    ble.envoyerLigne(l);
+  }
   else if (cmd == "releve") { enregistrerReleve(); dernierEssaiPublicationMs = 0; }
   else if (cmd == "effacer_nom") reglages.effacerNom();
   else if (cmd == "effacer_releves") { releves.effacer(); nbSansHeure = 0; }
@@ -565,24 +589,26 @@ void traiterCommande(const String& ligne) {
 // ---------- Écran ----------
 
 void rafraichirEcran() {
-  const Mesures& m = env.mesures();
+  const float tC = capteurs.principale(G_TEMP), hP = capteurs.principale(G_HUM),
+              pH = capteurs.principale(G_PRESS), co2 = capteurs.principale(G_ECO2),
+              cov = capteurs.principale(G_TVOC);
 
   // Ligne 4 : alterne toutes les 3 s entre les mesures, la qualité d'air et les relevés en attente
   String choix[3];
   uint8_t n = 0;
   char lEnv[24] = "capteurs absents";
-  if (!isnan(m.temperatureC) || !isnan(m.pressionHpa)) {
+  if (!isnan(tC) || !isnan(pH)) {
     char t[8] = "--", h[6] = "--", p[8] = "--";
-    if (!isnan(m.temperatureC)) snprintf(t, sizeof(t), "%.1fC", m.temperatureC);
-    if (!isnan(m.humiditePct))  snprintf(h, sizeof(h), "%.0f%%", m.humiditePct);
-    if (!isnan(m.pressionHpa))  snprintf(p, sizeof(p), "%.0fhPa", m.pressionHpa);
+    if (!isnan(tC)) snprintf(t, sizeof(t), "%.1fC", tC);
+    if (!isnan(hP)) snprintf(h, sizeof(h), "%.0f%%", hP);
+    if (!isnan(pH)) snprintf(p, sizeof(p), "%.0fhPa", pH);
     snprintf(lEnv, sizeof(lEnv), "%s %s %s", t, h, p);
   }
   choix[n++] = lEnv;
   if (capteurChaud()) {
     char q[24];
-    if (m.eco2Ppm) snprintf(q, sizeof(q), "CO2 %u COV %u", m.eco2Ppm, m.tvocPpb);
-    else strlcpy(q, env.qualiteAirActive() ? "Air: chauffe..." : "Air: --", sizeof(q));
+    if (!isnan(co2)) snprintf(q, sizeof(q), "CO2 %.0f COV %.0f", co2, isnan(cov) ? 0.0f : cov);
+    else strlcpy(q, capteurs.qualiteAirActive() ? "Air: chauffe..." : "Air: --", sizeof(q));
     choix[n++] = q;
   }
   if (releves.aPublier()) {
@@ -638,8 +664,7 @@ void cycleRapide(uint8_t sda, uint8_t scl, bool busPartage) {
   pinMode(BROCHE_VEXT, OUTPUT);
   digitalWrite(BROCHE_VEXT, LOW);                    // alimente les capteurs (l'écran reste éteint)
   delay(50);
-  env.demarrer(sda, scl, busPartage);
-  env.definirEtalonnage(&reglages.etalonnage());
+  capteurs.demarrer(sda, scl, busPartage, &reglages.etalonnage());
   batterie.demarrer();
   releves.demarrer();
   enregistrerReleve();
@@ -653,7 +678,7 @@ void suivreSecteur() {
   bool s = lireSecteur();
   if (s == surSecteur) return;
   surSecteur = s;
-  env.activerQualiteAir(capteurChaud());
+  capteurs.activerQualiteAir(capteurChaud());
   derniereActiviteMs = millis();                     // sur batterie, le décompte repart de zéro
   journalln(surSecteur ? "Secteur présent" : "Sur batterie");
 }
@@ -663,7 +688,7 @@ void reveillerEcran() {
   if (!ble.actif()) ble.demarrer(BLE_NOM_APPAREIL);
   if (ecran.endormi()) {                             // mesure fraîche pour l'écran rallumé
     vbatMv = lireVbat();
-    env.lire();
+    capteurs.lire();
     ecran.sommeil(false);
     rafraichirEcran();
   }
@@ -696,9 +721,7 @@ void setup() {
   if (cause == ESP_SLEEP_WAKEUP_TIMER && peutDormir()) cycleRapide(sda, scl, busPartage);   // ne revient pas
 
   ecran.demarrer(busPartage);                        // allume Vext : écran et capteurs
-  env.demarrer(sda, scl, busPartage);
-  env.definirEtalonnage(&reglages.etalonnage());
-  env.balayer();
+  capteurs.demarrer(sda, scl, busPartage, &reglages.etalonnage());
   batterie.demarrer();
   releves.demarrer();
 #if CONFIG_IDF_TARGET_ESP32
@@ -743,8 +766,7 @@ void loop() {
       compteur = 0;
       if (ble.connecte()) {
         vbatMv = lireVbat();
-        env.lire();
-        journalln(env.diagnostic());
+        capteurs.lire();
         ble.envoyerLigne(etatJson());
       }
     }

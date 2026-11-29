@@ -96,3 +96,30 @@ changement d'étalonnage est publié dans la table `caravane_config` (voir `donn
 L'état contient `lora_joineui`, `lora_cle_def` (AppKey saisie), `lora_etat` (« connecté », « pas encore connecté »,
 « non connecté (code) », « clé manquante ») et, après un premier envoi, `lora_dernier` :
 `{"code":0,"age_s":12,"toa_ms":62,"trames":12,"rssi":-71,"snr":8.5}` (rssi/snr seulement si le réseau a répondu).
+
+## Capteurs (firmware 0.11)
+
+L'état contient `capteurs_liste` : la liste des capteurs de la carte, dans l'ordre.
+
+```json
+{"capteurs_liste":[
+  {"nom":"interieur","type":"bme280","adr":118,"grandeurs":["temp_c","hum_pct","press_hpa"],
+   "etal":{"temp_c":{"pente":1,"decalage":-1.5}},"present":true,"valeurs":{"temp_c":21.4,"hum_pct":55.2,"press_hpa":1013.4}},
+  {"nom":"frigo","type":"bme280","adr":119,"grandeurs":["temp_c","hum_pct"],"etal":{},"present":true,"valeurs":{"temp_c_2":4.1,"hum_pct_2":82.0}}]}
+```
+
+- `type` : `bme280`, `bmp280`, `si7021` (ou HTU21D), `hdc1080`, `ccs811`, `pont` (pont diviseur sur entrée analogique : `adr` = n° de broche, grandeur `bat12_mv`, pente = rapport du pont).
+- `adr` : adresse I2C en décimal (118 = 0x76, 119 = 0x77), ou broche pour `pont`.
+- `etal` : seulement les grandeurs dont l'étalonnage diffère de pente 1, décalage 0.
+- Nom des valeurs : le premier capteur de la liste qui publie une grandeur garde le nom de base (`temp_c`) ; les suivants ajoutent leur n° dans la liste (`temp_c_2`).
+- 8 capteurs au plus ; nom de 12 octets au plus (UTF-8).
+
+Commandes :
+
+| Envoi | Effet |
+|---|---|
+| `{"capteurs_liste":[{nom,type,adr,grandeurs,etal}, …]}` | remplace la liste entière (gardée en flash), relit les capteurs ; un capteur de même type et même adresse garde son étalonnage si `etal` ne le précise pas |
+| `{"cmd":"detecter"}` | répond `{"capteurs_detectes":[{"type":"bme280","adr":118}, …]}` (balayage I2C : BME280/BMP280 à 0x76/0x77 selon leur identifiant, HDC1080 ou Si7021 à 0x40, CCS811 à 0x5A/0x5B) |
+| `{"etalonnage":{"temp_c":{…}}}` | (forme précédente) étalonne le capteur principal de la grandeur ; `vbat_mv` reste l'étalonnage de la LiPo de la carte |
+
+Au premier démarrage de la 0.11, la liste est créée à partir des capteurs détectés (le capteur dédié température/humidité avant le BMP280) et reprend l'étalonnage réglé auparavant.

@@ -1,6 +1,6 @@
 # Câblage
 
-Le firmware reconnaît la carte à la compilation (puce ESP32-S3 → V3, ESP32 → V2). Référence : `firmware/CaravaneDemo/Config.h`. Les broches des capteurs et du contact secteur se règlent aussi depuis le téléphone (Administration > Broches).
+Le firmware reconnaît la carte à la compilation (puce ESP32-S3 → V3, ESP32 → V2). Référence : `firmware/CaravaneDemo/Config.h`. Les broches du bus I2C des capteurs et du contact secteur se règlent depuis le téléphone (Administration > Broches) ; la liste des capteurs (type, adresse, nom, grandeurs, étalonnage) aussi (section Capteurs, bouton « Détecter »). Capteurs I2C pris en charge : BME280, BMP280 (0x76/0x77), Si7021/HTU21D, HDC1080 (0x40), CCS811 (0x5A/0x5B) ; plus un pont diviseur sur une entrée analogique (batterie 12 V).
 
 ## Heltec WiFi LoRa 32 V3 (ESP32-S3)
 
@@ -40,8 +40,22 @@ Le contact secteur ne réveille la carte en veille que s'il est sur une broche R
 ### Carte de prototypage V2
 Avec la V2, la carte de prototypage s'utilise telle quelle : la CJMCU branchée sur son connecteur I2C (SDA 04, SCL 15) est sur le bus de l'écran, ce que le firmware gère. Le contact secteur se branche sur le trou « 32 » de JP2.
 
-### Réutiliser la carte de prototypage V2 avec la V3
-Les connecteurs se superposent, mais le brochage diffère :
-- CJMCU SDA → trou « 39 » de JP2 (= GPIO41 V3), SCL → trou « 38 » (= GPIO42 V3).
-- Contact secteur → trou « 17 » de JP1 (= GPIO7 V3).
-- Les rails « 3V3 » et « Vext » de la V2 tombent sur Ve et 3V3 de la V3 : Ve reste alors alimenté en permanence (les capteurs ne sont plus coupés pendant la veille).
+### Correspondance des connecteurs V2 → V3 (même position)
+
+D'après les tableaux de brochage Heltec (WiFi LoRa 32 V2 et V3), en supposant la broche 1 de chaque connecteur au même bout — **à vérifier sur la carte avant de couper une piste** (par exemple : régler SDA/SCL depuis le téléphone et regarder si « Détecter » trouve les capteurs).
+
+| Position | V2 | V3 | Remarque V3 |
+|---|---|---|---|
+| J2-1…8 | GND, 5V, Vext, Vext, RX, TX, RST, GPIO0 | identiques (Vext = Ve) | |
+| J2-9 / 10 | 22 / 19 | 36 / 35 | Vext / LED : à éviter |
+| J2-11 / 12 | 23 / 18 | 34 / 33 | réservées (flash) |
+| J2-13 / 14 | 5 / **15 (SCL)** | 47 / **48** | libres : SCL compatible |
+| J2-15 / 16 | 2 / **4 (SDA)** | 26 / **21** | **21 = reset de l'écran : SDA à déplacer** |
+| J2-17 / 18 | 17 / 16 | 20 / 19 | libres |
+| J3-1…3 | GND, 3V3, 3V3 | identiques | |
+| J3-4…6 | 36, 37, 38 | 37, 46, 45 | mesure batterie / broches de démarrage |
+| J3-7 / 8 / 9 / 10 | 39 / 34 / 35 / 32 | 42 / 41 / 40 / 39 | libres (I2C par défaut : 41 SDA, 42 SCL) ; 39 ne réveille pas la carte |
+| J3-11 / 12 | 33 / 25 | 38 / 1 | réservée / mesure LiPo |
+| J3-13…18 | 26, 27, 14, 12, 13, 21 | 2, 3, 4, 5, 6, 7 | entrées analogiques ADC1, libres (3 : démarrage) |
+
+Entrée analogique commune (pont diviseur) : J3-15 (V2 GPIO14, ADC2 : seulement Wi-Fi coupé ; V3 GPIO4, ADC1) ou J3-17 (V2 GPIO13 / V3 GPIO6). Contact secteur sur V3 : J3-18 (GPIO7) ; sur V2 cette position est GPIO21 = commande Vext, ne pas y brancher le relais.

@@ -14,10 +14,10 @@ ce qui permet d'ajouter un capteur ou d'avoir des cartes équipées différemmen
 | `nom`, `carte`, `dev_eui` | anciennes lignes seulement ; désormais dans `caravane_config` |
 | `source` | `wifi` ou `lora` |
 | `secteur` | caravane branchée sur le 230 V |
-| `valeurs` | `{"temp_c":21.4,"hum_pct":55,"press_hpa":1013.2,"eco2_ppm":450,"tvoc_ppb":8,"vbat_mv":3950}` (clés présentes seulement si mesurées) |
+| `valeurs` | `{"temp_c":21.4,"hum_pct":55,"press_hpa":1013.2,"eco2_ppm":450,"tvoc_ppb":8,"vbat_mv":3950}` (clés présentes seulement si mesurées ; `temp_c_3` = même grandeur mesurée par le 3ᵉ capteur de la liste) |
 
 - `caravane_grandeurs` : catalogue des clés (libellé, unité, ordre d'affichage). Une clé absente du catalogue est quand même stockée et affichée (libellé = code).
-- `caravane_series` (vue) : format long `horodatage / appareil / nom / grandeur / libelle / unite / valeur`, pour Grafana.
+- `caravane_series` (vue) : format long `horodatage / appareil / nom / grandeur / libelle / unite / valeur`, pour Grafana. Pour une clé suffixée (`temp_c_3`), le libellé prend le nom du capteur lu dans la dernière configuration de la carte : « Température (frigo) ».
 - `caravane_cartes` (vue) : dernière configuration connue de chaque carte (nom, carte, firmware, config complète).
 
 ### Séries temporelles : agrégats et conservation (`supabase/caravane_agregats.sql`)
@@ -51,27 +51,19 @@ Grandeurs actuelles : `temp_c`, `hum_pct`, `press_hpa`, `eco2_ppm`, `tvoc_ppb`, 
 
 Même destination, mais trame binaire compacte : temps d'antenne limité (1 % en Europe, environ 30 s par jour et par appareil sur TTN). Le décodeur TTN (`ttn/decodeur.js`) la transforme en `{"releve_id":…,"secteur":…,"valeurs":{…}}` ; le webhook TTN appelle la fonction Supabase `caravane_ttn` (`supabase/caravane_ttn.sql`), qui écrit dans `caravane_releves` avec `source = 'lora'`. L'identité de la carte vient du DevEUI (n° de série = DevEUI sans le `FFFE` central). La fonction ajoute aux valeurs la qualité radio de la meilleure passerelle : `lora_rssi` (dBm) et `lora_snr` (dB).
 
-Port 1, octets en petit-boutiste (produit par `trameReleve()`, `Lora.cpp`) :
+Port 1, octets en petit-boutiste (produit par `trameReleve()`, `Lora.cpp`), format 2 (firmware 0.11) :
 
 | Octets | Champ |
 |---|---|
-| 1 | version du format (1) |
+| 1 | version du format (2) |
 | 4 | n° de relevé (uint32) |
 | 1 | drapeaux : bit 0 secteur |
-| 1 | masque des grandeurs présentes (bit 7 réservé : 2ᵉ octet de masque) |
-| … | valeurs présentes, dans l'ordre des bits |
+| 1 | nombre de valeurs n (12 au plus) |
+| 3 × n | voie (1 octet) puis valeur (int16) |
 
-| Bit | Grandeur | Codage |
-|---|---|---|
-| 0 | `temp_c` | int16, ×10 |
-| 1 | `hum_pct` | uint8, ×2 (pas de 0,5 %) |
-| 2 | `press_hpa` | uint16, (hPa − 500) ×10 |
-| 3 | `eco2_ppm` | uint16 |
-| 4 | `tvoc_ppb` | uint16 |
-| 5 | `vbat_mv` | uint8, (mV − 2500) / 10 |
-| 6 | `bat12_mv` | uint16 (à venir) |
+Voie : bits 0-3 = grandeur (0 `temp_c`, 1 `hum_pct`, 2 `press_hpa`, 3 `eco2_ppm`, 4 `tvoc_ppb`, 5 `vbat_mv`, 6 `bat12_mv`) ; bits 4-6 = n° du capteur dans la liste de la carte (0 à 7) ; bit 7 = capteur secondaire pour cette grandeur, d'où une clé suffixée par son n° (`temp_c_3` = 3ᵉ capteur de la liste). Valeur : dixièmes pour température, humidité et pression ; unités entières pour le reste.
 
-Relevé complet : 17 octets. L'heure n'est pas transmise : `mesure_le` = heure de réception TTN. Seul le dernier relevé est envoyé en LoRa ; en mode LoRa seul il est alors marqué publié, en mode Wi-Fi + LoRa le Wi-Fi publie tout (le doublon LoRa est ignoré par Supabase).
+Trame : 7 + 3 × n octets (BME280 + LiPo : 19 octets). Le décodeur lit encore le format 1 (masque de grandeurs fixes) des firmwares antérieurs.
 
 Connexion OTAA (LoRaWAN 1.0.3) ; la session est gardée en mémoire RTC pendant la veille profonde (pas de nouvelle connexion à chaque réveil) et les nonces de connexion en flash. Après 3 échecs de connexion, les tentatives s'espacent (un réveil sur 4, 8, puis 16).
 

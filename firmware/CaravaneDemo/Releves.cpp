@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Releves.cpp — firmware CaravaneDemo, version 0.10.3 — dernière modification : 2026-11-19
+// Releves.cpp — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -8,7 +8,15 @@
 #include <LittleFS.h>
 
 static const char*    CHEMIN = "/releves.bin";
-static const uint32_t MAGIQUE = 0x31565243;   // "CRV1"
+static const uint32_t MAGIQUE = 0x32565243;   // "CRV2"
+static const uint32_t MAGIQUE_V1 = 0x31565243; // "CRV1" (valeurs fixes, 24 octets)
+
+struct __attribute__((packed)) ReleveV1 {
+  uint32_t numero, horodatage;
+  int16_t temp_c10; uint16_t hum_c10, press_hpa10, eco2_ppm, tvoc_ppb, vbat_mv;
+  uint8_t drapeaux, reserve[3];
+};
+static_assert(sizeof(ReleveV1) == 24, "taille de ReleveV1");
 
 struct __attribute__((packed)) Entete {
   uint32_t magique;
@@ -42,6 +50,46 @@ bool Releves::creer() {
   return true;
 }
 
+// Conversion d'un journal au format 1 : chaque valeur fixe devient une voie du capteur principal
+// (mêmes noms publiés qu'avant : temp_c, hum_pct…). L'ordre et la marque « publié » sont gardés.
+bool Releves::convertirV1(uint16_t debut, uint16_t nombre, uint16_t capacite) {
+  const char* ANCIEN = "/releves_v1.bin";
+  LittleFS.remove(ANCIEN);
+  if (!LittleFS.rename(CHEMIN, ANCIEN) || !creer()) return false;
+  File a = LittleFS.open(ANCIEN, "r");
+  File f = LittleFS.open(CHEMIN, "r+");
+  if (!a || !f) return false;
+  uint16_t n = min(nombre, RELEVES_CAPACITE);
+  uint16_t saut = nombre - n;                    // (capacité réduite : on garde les plus récents)
+  _debut = 0; _nombre = 0; _aPublier = 0;
+  for (uint16_t i = 0; i < n; i++) {
+    ReleveV1 v;
+    a.seek(16 + (size_t)((debut + saut + i) % capacite) * sizeof(ReleveV1));
+    if (a.read((uint8_t*)&v, sizeof(v)) != sizeof(v)) break;
+    Releve r = {};
+    r.numero = v.numero;
+    r.horodatage = v.horodatage;
+    r.drapeaux = v.drapeaux;
+    // voies : grandeur dans les 4 bits bas, capteur n°0, principal (cf. Capteurs.h)
+    if (v.temp_c10 != INT16_MIN) { r.voies[r.nb] = 0; r.valeurs[r.nb++] = v.temp_c10; }
+    if (v.hum_c10 != 0xFFFF)     { r.voies[r.nb] = 1; r.valeurs[r.nb++] = (int16_t)v.hum_c10; }
+    if (v.press_hpa10 != 0xFFFF) { r.voies[r.nb] = 2; r.valeurs[r.nb++] = (int16_t)v.press_hpa10; }
+    if (v.eco2_ppm)              { r.voies[r.nb] = 3; r.valeurs[r.nb++] = (int16_t)v.eco2_ppm;
+                                   r.voies[r.nb] = 4; r.valeurs[r.nb++] = (int16_t)v.tvoc_ppb; }
+    if (v.vbat_mv)               { r.voies[r.nb] = 5; r.valeurs[r.nb++] = (int16_t)v.vbat_mv; }
+    f.seek(position(i));
+    if (f.write((const uint8_t*)&r, sizeof(r)) != sizeof(r)) break;
+    _nombre++;
+    if (!r.publie()) _aPublier++;
+  }
+  ecrireEntete(f);
+  f.close();
+  a.close();
+  LittleFS.remove(ANCIEN);
+  journalf("Relevés : journal converti au format 2 (%u relevés, %u à publier)\n", _nombre, _aPublier);
+  return true;
+}
+
 bool Releves::demarrer() {
   // Partition « spiffs » des deux cartes ; formatée au premier démarrage si besoin.
   if (!LittleFS.begin(true)) { journalln("Relevés : LittleFS indisponible"); return _pret = false; }
@@ -51,6 +99,12 @@ bool Releves::demarrer() {
                 e.tailleReleve == sizeof(Releve) && e.capacite == RELEVES_CAPACITE &&
                 e.debut < RELEVES_CAPACITE && e.nombre <= RELEVES_CAPACITE &&
                 f.size() >= position(RELEVES_CAPACITE);
+  bool ancien = f && e.magique == MAGIQUE_V1 && e.tailleReleve == sizeof(ReleveV1) &&
+                e.debut < e.capacite && e.nombre <= e.capacite;
+  if (ancien) {
+    f.close();
+    return _pret = convertirV1(e.debut, e.nombre, e.capacite);
+  }
   if (!valide) {
     if (f) f.close();
     return _pret = creer();

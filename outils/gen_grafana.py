@@ -129,10 +129,16 @@ panels = [
 ANNOT = ("select recu_le as time, coalesce(nullif(config->>'nom', ''), appareil) || ' : ' || evenement as text\n"
          "from caravane_config\nwhere appareil in ($carte) and evenement <> 'periodique' and $__timeFilter(recu_le)")
 var_carte = "select coalesce(nom, appareil) as __text, appareil as __value from caravane_cartes order by 1"
-var_grandeur = ("select libelle || coalesce(' (' || unite || ')', '') as __text, code as __value\n"
-                "from caravane_grandeurs g\n"
-                "where exists (select 1 from caravane_releves r where r.valeurs ? g.code)\n"
-                "order by ordre")
+# Grandeurs vues récemment pour les cartes choisies (y compris celles d'un 2e capteur,
+# « Température (frigo) »), dans l'ordre du catalogue
+var_grandeur = ("select __text, __value from (\n"
+                "  select distinct on (s.grandeur) s.libelle || coalesce(' (' || s.unite || ')', '') as __text,\n"
+                "         s.grandeur as __value, coalesce(g.ordre, 999) as ordre\n"
+                "  from caravane_series s\n"
+                "  left join caravane_grandeurs g on g.code = regexp_replace(s.grandeur, '_[0-9]+$', '')\n"
+                "  where s.appareil in ($carte) and s.horodatage > now() - interval '90 days'\n"
+                "  order by s.grandeur, s.horodatage desc) x\n"
+                "order by ordre, __value")
 def variable(nom, libelle, sql):
     return {"name": nom, "label": libelle, "type": "query", "datasource": DS, "query": sql, "definition": sql,
             "refresh": 1, "multi": True, "includeAll": True,

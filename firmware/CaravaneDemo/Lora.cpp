@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.cpp — firmware CaravaneDemo, version 0.10.3 — dernière modification : 2026-11-21
+// Lora.cpp — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -9,33 +9,20 @@
 
 // ---------- Trame binaire d'un relevé (port 1) ----------
 // Petit-boutiste. Voir docs/donnees.md et ttn/decodeur.js.
-//   0      version du format (1)
+//   0      version du format (2)
 //   1..4   n° de relevé (uint32)
 //   5      drapeaux : bit 0 = secteur
-//   6      masque des grandeurs présentes (bit 7 réservé : 2e octet de masque)
-//   ...    valeurs présentes, dans l'ordre des bits :
-//          bit 0 temp_c    int16  ×10
-//          bit 1 hum_pct   uint8  ×2
-//          bit 2 press_hpa uint16 (hPa − 500) ×10
-//          bit 3 eco2_ppm  uint16
-//          bit 4 tvoc_ppb  uint16
-//          bit 5 vbat_mv   uint8  (mV − 2500) / 10
+//   6      nombre de valeurs n
+//   puis n fois : voie (1 octet, cf. Capteurs.h) + valeur (int16, × échelle de la grandeur)
 size_t trameReleve(const Releve& r, uint8_t* t) {
   size_t n = 0;
-  auto u8  = [&](uint8_t v)  { t[n++] = v; };
   auto u16 = [&](uint16_t v) { t[n++] = v & 0xFF; t[n++] = v >> 8; };
-  u8(1);
+  t[n++] = 2;
   u16(r.numero & 0xFFFF); u16(r.numero >> 16);
-  u8(r.secteur() ? 0x01 : 0x00);
-  size_t posMasque = n;
-  u8(0);
-  uint8_t masque = 0;
-  if (r.temp_c10 != INT16_MIN) { masque |= 0x01; u16((uint16_t)r.temp_c10); }
-  if (r.hum_c10 != 0xFFFF)     { masque |= 0x02; u8((uint8_t)constrain(lroundf(r.hum_c10 / 5.0f), 0L, 200L)); }
-  if (r.press_hpa10 != 0xFFFF) { masque |= 0x04; u16((uint16_t)constrain((long)r.press_hpa10 - 5000L, 0L, 65535L)); }
-  if (r.eco2_ppm)              { masque |= 0x08; u16(r.eco2_ppm); masque |= 0x10; u16(r.tvoc_ppb); }
-  if (r.vbat_mv)               { masque |= 0x20; u8((uint8_t)constrain(((long)r.vbat_mv - 2500L) / 10L, 0L, 255L)); }
-  t[posMasque] = masque;
+  t[n++] = r.secteur() ? 0x01 : 0x00;
+  uint8_t nb = min<uint8_t>(r.nb, RELEVE_VOIES_MAX);
+  t[n++] = nb;
+  for (uint8_t k = 0; k < nb; k++) { t[n++] = r.voies[k]; u16((uint16_t)r.valeurs[k]); }
   return n;
 }
 
@@ -45,6 +32,7 @@ size_t trameReleve(const Releve& r, uint8_t* t) {
 bool Lora::demarrer(const String&, const String&, const String&) { return false; }
 bool Lora::envoyer(const uint8_t*, size_t, uint8_t) { return false; }
 void Lora::sauverSession() {}
+size_t Lora::chargeMax() { return 0; }
 void Lora::oublier(bool) {}
 bool Lora::connecter() { return false; }
 String Lora::texteEtat() const { return "absent (carte sans LoRa)"; }
@@ -199,6 +187,11 @@ bool Lora::envoyer(const uint8_t* donnees, size_t taille, uint8_t port) {
            (unsigned long)montant.fCnt, (unsigned)taille, port, (unsigned long)_etat.toaMs, montant.datarate,
            e > 0 ? ", réponse du réseau reçue" : "");
   return true;
+}
+
+size_t Lora::chargeMax() {
+  if (!_pret || !noeud.isActivated()) return 51;
+  return noeud.getMaxPayloadLen();
 }
 
 void Lora::sauverSession() {

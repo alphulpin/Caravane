@@ -103,13 +103,19 @@ create or replace view public.caravane_cartes
 
 -- Format long pour Grafana : une ligne par valeur numérique. Une clé inconnue du catalogue
 -- apparaît quand même (libellé = code).
+-- Une grandeur mesurée par un 2e capteur porte le n° de ce capteur dans la liste de la carte
+-- (temp_c_3 = température du capteur n°3) : son libellé prend le nom du capteur, lu dans la
+-- dernière configuration publiée (« Température (frigo) »).
 create or replace view public.caravane_series
   with (security_invoker = true) as
   select r.horodatage,
          r.appareil,
          coalesce(k.nom, r.appareil)               as nom,
          v.key                                     as grandeur,
-         coalesce(g.libelle, v.key)                as libelle,
+         coalesce(g.libelle, v.key)
+           || case when s.n is not null and g.code is not null
+                   then ' (' || coalesce(k.config -> 'capteurs' -> (s.n - 1) ->> 'nom', 'n°' || s.n) || ')'
+                   else '' end                     as libelle,
          g.unite,
          (v.value #>> '{}')::double precision      as valeur,
          r.secteur,
@@ -117,7 +123,13 @@ create or replace view public.caravane_series
          r.releve_id
     from public.caravane_releves r
    cross join lateral jsonb_each(r.valeurs) v
-    left join public.caravane_grandeurs g on g.code = v.key
+   cross join lateral (select case when v.key ~ '_[0-9]+$'
+                                   then substring(v.key from '_([0-9]+)$')::int end as n,
+                              regexp_replace(v.key, '_[0-9]+$', '') as base) s
+    left join public.caravane_grandeurs g
+           on g.code = case when s.n is not null
+                                 and exists (select 1 from public.caravane_grandeurs x where x.code = s.base)
+                            then s.base else v.key end
     left join public.caravane_cartes k on k.appareil = r.appareil
    where jsonb_typeof(v.value) = 'number';
 

@@ -91,6 +91,18 @@ dd{margin:0;font:600 1.15rem var(--mono);font-variant-numeric:tabular-nums;overf
 dd small{font:400 .8rem var(--sans);color:var(--doux)}
 
 /* Réglages */
+.capt{border:1px solid var(--trait);border-radius:10px;padding:10px;margin-top:10px}
+.capt .tete{display:flex;gap:6px;align-items:center}
+.capt .tete b{min-width:1.6em}
+.capt .tete input{flex:1;min-width:0}
+.capt .tete button{flex:0 0 2.8em;width:2.8em;padding:4px 0;min-height:0}
+.capt .val{font-size:.85rem;color:var(--doux);margin:6px 0 2px}
+.capt .val.absent{color:var(--err, #c0392b)}
+.capt .ligne{display:flex;gap:8px;margin-top:6px}
+.capt .ligne select,.capt .ligne input{flex:1;min-width:0}
+.capt .gr{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px;font-size:.9rem}
+.capt .gr label{display:flex;gap:4px;align-items:center}
+.capt table{margin-top:4px}
 .etal{width:100%;border-collapse:collapse;font-size:.92rem}
 .etal th{text-align:left;color:var(--doux);font-weight:600;font-size:.8rem;padding:4px 4px}
 .etal td{padding:4px 4px;border-top:1px solid var(--trait)}
@@ -194,19 +206,31 @@ input[type=text]{font-family:var(--sans);font-weight:400}
     </form>
   </section>
 
-  <section aria-labelledby="tEtal">
-    <h2 id="tEtal">Étalonnage des capteurs</h2>
-    <p class="note" style="margin-top:0">Valeur enregistrée = pente × mesure brute + décalage. Par défaut : pente 1, décalage 0.
-      Ex. : la carte affiche 1,5 °C de trop → décalage −1,5 sur la température.</p>
-    <table class="etal">
-      <thead><tr><th>Grandeur</th><th>Pente</th><th>Décalage</th></tr></thead>
-      <tbody id="etalCorps"></tbody>
-    </table>
+  <section aria-labelledby="tCapt">
+    <h2 id="tCapt">Capteurs</h2>
+    <p class="note" style="margin-top:0">Capteurs branchés sur la carte. Le premier capteur de chaque grandeur publie sous
+      son nom habituel (température…) ; un 2ᵉ capteur de la même grandeur apparaît avec son nom (« Température (frigo) »).
+      Étalonnage : valeur = pente × mesure + décalage (pour un pont diviseur, pente = rapport du pont).</p>
+    <div id="captListe"></div>
     <div class="rang" style="margin-top:12px">
-      <button id="btnEtalDefaut" type="button" disabled>Tout remettre à 1 et 0</button>
-      <button class="principal" id="btnEtal" type="button" disabled>Enregistrer l'étalonnage</button>
+      <button id="btnCaptDetect" type="button" disabled>Détecter</button>
+      <button id="btnCaptAjout" type="button" disabled>Ajouter</button>
+      <button class="principal" id="btnCapt" type="button" disabled>Enregistrer la liste</button>
     </div>
-    <p class="note" id="noteEtal" role="status"></p>
+    <p class="note" id="noteCapt" role="status"></p>
+
+    <div id="blocEtalLipo">
+      <p class="sous">LiPo de la carte</p>
+      <table class="etal">
+        <thead><tr><th>Grandeur</th><th>Pente</th><th>Décalage</th></tr></thead>
+        <tbody id="etalCorps"></tbody>
+      </table>
+      <div class="rang" style="margin-top:8px">
+        <button id="btnEtalDefaut" type="button" disabled>Remettre à 1 et 0</button>
+        <button id="btnEtal" type="button" disabled>Enregistrer</button>
+      </div>
+      <p class="note" id="noteEtal" role="status"></p>
+    </div>
   </section>
 
   <details class="admin" id="admin">
@@ -341,7 +365,7 @@ function note(id, texte, ton){ const n = $(id); n.textContent = texte; n.dataset
 function majEtat(etat, texte){
   const e = $("etat"); e.dataset.etat = etat; e.textContent = texte;
   const actif = etat === "ok" || etat === "demo";
-  for (const id of ["btnLire","btnEcrire","btnHeure","btnDefaut","btnScan","btnAdmin","btnEnvoiNow","btnBroches","btnBrochesDefaut","btnRedem","btnEffNom","btnEffRel","btnEtal","btnEtalDefaut","journal"]) $(id).disabled = !actif;
+  for (const id of ["btnLire","btnEcrire","btnHeure","btnDefaut","btnScan","btnAdmin","btnEnvoiNow","btnBroches","btnBrochesDefaut","btnRedem","btnEffNom","btnEffRel","btnEtal","btnEtalDefaut","journal","btnCapt","btnCaptAjout","btnCaptDetect"]) $(id).disabled = !actif;
   $("btnConn").textContent = etat === "ok" ? "Déconnecter" : "Connecter la carte";
   $("btnConn").disabled = etat === "attente" || etat === "demo";
   $("btnDemo").textContent = etat === "demo" ? "Quitter la démonstration" : "Démonstration sans carte";
@@ -379,6 +403,8 @@ function afficherEtatCarte(m){
   remplir("nom", m.nom);
   remplir("inact", m.inactivite_s);
   remplir("veille", m.veille_s != null ? +(m.veille_s / 60).toFixed(2) : null);
+  if (m.capteurs_liste) afficherCapteurs(m.capteurs_liste);
+  $("blocEtalLipo").hidden = m.vbat_mv == null;
   if (m.etalonnage) for (const g of GRANDEURS) {
     const e = m.etalonnage[g.code];
     if (!e) continue;
@@ -463,6 +489,7 @@ function recevoir(ligne){
   try { m = JSON.parse(ligne); } catch { return; }   // ligne non JSON : reste visible dans le journal
   if (m.erreur) { attente = ""; return erreur("La carte n'a pas compris la commande (" + m.erreur + ")."); }
   if (m.wifi_reseaux) return afficherReseaux(m.wifi_reseaux);   // réponse à la recherche Wi-Fi
+  if (m.capteurs_detectes) { attente = ""; return ajouterDetectes(m.capteurs_detectes); }
   afficherEtatCarte(m);
   if (attente === "admin") for (const id of CHAMPS_ADMIN) delete $(id).dataset.modifie;
   if (attente === "cfg" || attente === "defaut") for (const id of ["nom","inact","veille"]) delete $(id).dataset.modifie;
@@ -474,6 +501,7 @@ function recevoir(ligne){
   if (attente === "envoi") note("noteAdmin", "Relevé enregistré ; publié dans la foulée si le Wi-Fi est actif.", "ok");
   if (attente === "journal") note("noteAdmin", "Journal série " + ($("journal").checked ? "activé." : "désactivé."), "ok");
   if (attente === "effrel") note("noteAdmin", "Relevés effacés.", "ok");
+  if (attente === "capt") { captModifie = false; note("noteCapt", "Liste enregistrée. La carte relit ses capteurs.", "ok"); afficherCapteurs(m.capteurs_liste || []); }
   attente = "";
 }
 
@@ -543,9 +571,16 @@ async function connecter(){
 /* ---------- Carte simulée ---------- */
 function carteSimulee(){
   const defaut = {nom: "", tz_min: 60, inactivite_s: 300, veille_s: 900, releve_s: 900, journal: true};
-  const etal = {};
-  for (const k of ["temp_c","hum_pct","press_hpa","eco2_ppm","tvoc_ppb","vbat_mv"]) etal[k] = {pente: 1, decalage: 0};
-  const corr = (k, v) => +(etal[k].pente * v + etal[k].decalage).toFixed(1);
+  const etal = {vbat_mv: {pente: 1, decalage: 0}};
+  let capts = [{nom: "interieur", type: "bme280", adr: 0x76, grandeurs: ["temp_c","hum_pct","press_hpa"], etal: {}}];
+  const capteursEtat = () => capts.map((c, i) => {
+    const v = {}, e = g => c.etal[g] || {pente: 1, decalage: 0}, f = (g, x) => +(e(g).pente * x + e(g).decalage).toFixed(1);
+    const suf = g => capts.findIndex(o => o.grandeurs.includes(g)) === i ? "" : "_" + (i + 1);
+    const brut = {temp_c: c.type === "pont" ? null : 19 + i * 0.7 + Math.random(), hum_pct: 55 + Math.random() * 3, press_hpa: 1013 + Math.random(),
+                  eco2_ppm: 450, tvoc_ppb: 8, bat12_mv: 2300};
+    for (const g of c.grandeurs) if (brut[g] != null) v[g + suf(g)] = f(g, brut[g]);
+    return {...c, present: c.type !== "hdc1080", valeurs: v};
+  });
   let c = {...defaut}, decalage = null;             // decalage nul = heure non réglée
   const a = {carte: "V3", lora_dispo: true, id_carte: "34B7DA5C1E20", dev_eui: "34B7DAFFFE5C1E20", comm: "aucun", wifi_ssid: "",
              wifi_mdp_def: false, wifi_etat: "inactif", sb_url: "", sb_table: "caravane_releves",
@@ -553,8 +588,9 @@ function carteSimulee(){
              broches_defaut: {sda: 41, scl: 42, secteur: 7}};
   const etat = () => ({...c, heure: decalage == null ? 0 : Math.round(Date.now() / 1000) + decalage,
                        vbat_mv: 3950 + Math.round(Math.random() * 40), secteur: false,
-                       etalonnage: etal, temp_c: corr("temp_c", 19 + Math.random()), hum_pct: +(55 + Math.random() * 3).toFixed(1),
-                       press_hpa: +(1013 + Math.random() * 2).toFixed(1), ...a});
+                       etalonnage: etal, capteurs_liste: capteursEtat(),
+                       ...(() => { const p = {}; for (const c of capteursEtat()) for (const k in c.valeurs) if (!/_[0-9]+$/.test(k) && p[k] == null) p[k] = c.valeurs[k]; return p; })(),
+                       ...a});
   return {
     envoyer(texte){
       let m;
@@ -564,6 +600,8 @@ function carteSimulee(){
         if (!m) return recevoir('{"erreur":"json"}');
         if (m.defaut === true) c = {...defaut, nom: c.nom, journal: c.journal};
         if (m.etalonnage) for (const k in m.etalonnage) if (etal[k]) Object.assign(etal[k], m.etalonnage[k]);
+        if (m.capteurs_liste) capts = m.capteurs_liste.map(c => ({...c}));
+        if (m.cmd === "detecter") return recevoir(JSON.stringify({capteurs_detectes: [{type: "bme280", adr: 0x76}, {type: "bmp280", adr: 0x77}, {type: "ccs811", adr: 0x5A}]}));
         if (m.nom) c.nom = String(m.nom).trim().slice(0, 21);
         if (m.cmd === "effacer_nom") c.nom = "";
         if (typeof m.journal === "boolean") c.journal = m.journal;
@@ -633,11 +671,6 @@ $("formCfg").addEventListener("submit", ev => {
 
 /* ---------- Étalonnage ---------- */
 const GRANDEURS = [
-  {code: "temp_c",    nom: "Température",    unite: "°C",  dmax: 10},
-  {code: "hum_pct",   nom: "Humidité",       unite: "%",   dmax: 20},
-  {code: "press_hpa", nom: "Pression",       unite: "hPa", dmax: 50},
-  {code: "eco2_ppm",  nom: "CO₂ équivalent", unite: "ppm", dmax: 500},
-  {code: "tvoc_ppb",  nom: "COV",            unite: "ppb", dmax: 500},
   {code: "vbat_mv",   nom: "LiPo de la carte", unite: "mV", dmax: 500},
 ];
 const CHAMPS_ETAL = GRANDEURS.flatMap(g => ["p_" + g.code, "d_" + g.code]);
@@ -671,6 +704,147 @@ $("btnEtalDefaut").addEventListener("click", () => {
   for (const g of GRANDEURS) etalonnage[g.code] = {pente: 1, decalage: 0};
   note("noteEtal", "Envoi…");
   envoyer({etalonnage}, "etal");
+});
+
+/* ---------- Capteurs ---------- */
+const TYPES = {
+  bme280:  {nom: "BME280",            gr: ["temp_c","hum_pct","press_hpa"], adr: [0x76, 0x77]},
+  bmp280:  {nom: "BMP280",            gr: ["temp_c","press_hpa"],           adr: [0x76, 0x77]},
+  si7021:  {nom: "Si7021 / HTU21D",   gr: ["temp_c","hum_pct"],             adr: [0x40]},
+  hdc1080: {nom: "HDC1080",           gr: ["temp_c","hum_pct"],             adr: [0x40]},
+  ccs811:  {nom: "CCS811 (qualité d'air)", gr: ["eco2_ppm","tvoc_ppb"],     adr: [0x5A, 0x5B]},
+  pont:    {nom: "Pont diviseur (entrée analogique)", gr: ["bat12_mv"],     broche: true},
+};
+const LIB = {temp_c: ["Température","°C",10], hum_pct: ["Humidité","%",20], press_hpa: ["Pression","hPa",50],
+             eco2_ppm: ["CO₂ éq.","ppm",500], tvoc_ppb: ["COV","ppb",500], bat12_mv: ["Tension","mV",2000]};
+let captEdit = [], captModifie = false;
+const hex = n => "0x" + Number(n).toString(16).toUpperCase().padStart(2, "0");
+const base = k => k.replace(/_[0-9]+$/, "");
+
+function afficherCapteurs(liste){
+  if (!captModifie) {
+    captEdit = liste.map(c => ({nom: c.nom, type: c.type, adr: c.adr, grandeurs: [...(c.grandeurs || [])],
+                                etal: JSON.parse(JSON.stringify(c.etal || {})), present: c.present, valeurs: c.valeurs}));
+    dessinerCapteurs();
+  } else {                                           // en cours d'édition : seulement les valeurs
+    liste.forEach((c, i) => { if (captEdit[i] && captEdit[i].type === c.type && captEdit[i].adr === c.adr) {
+      captEdit[i].present = c.present; captEdit[i].valeurs = c.valeurs; } });
+    document.querySelectorAll("#captListe .val").forEach((el, i) => texteValeurs(el, captEdit[i]));
+  }
+}
+
+function texteValeurs(el, c){
+  if (!c || c.present === undefined) { el.textContent = "nouveau — enregistrez pour le lire"; el.className = "val"; return; }
+  if (!c.present) { el.textContent = "absent : vérifiez le câblage, le type et l'adresse"; el.className = "val absent"; return; }
+  const v = Object.entries(c.valeurs || {}).map(([k, x]) => { const l = LIB[base(k)]; return x + " " + (l ? l[1] : k); });
+  el.textContent = v.length ? v.join(" · ") : "présent (en attente de mesure)";
+  el.className = "val";
+}
+
+function dessinerCapteurs(){
+  const z = $("captListe");
+  z.innerHTML = "";
+  if (!captEdit.length) z.innerHTML = '<p class="note">Aucun capteur. Touchez « Détecter » pour chercher ceux branchés sur le bus I2C.</p>';
+  captEdit.forEach((c, i) => {
+    const t = TYPES[c.type] || {nom: c.type, gr: [], adr: []};
+    const d = document.createElement("div");
+    d.className = "capt";
+    d.dataset.i = i;
+    const adr = t.broche
+      ? `<input data-k="adr" type="number" inputmode="numeric" min="0" max="48" value="${c.adr}" aria-label="Broche analogique">`
+      : `<select data-k="adr" aria-label="Adresse I2C">${(t.adr || []).concat(t.adr.includes(c.adr) ? [] : [c.adr])
+          .map(a => `<option value="${a}"${a === c.adr ? " selected" : ""}>${hex(a)}</option>`).join("")}</select>`;
+    const types = Object.entries(TYPES).map(([k, v]) => `<option value="${k}"${k === c.type ? " selected" : ""}>${v.nom}</option>`).join("");
+    const gr = t.gr.map(g => `<label><input type="checkbox" data-g="${g}"${c.grandeurs.includes(g) ? " checked" : ""}>${LIB[g][0]}</label>`).join("");
+    const et = c.grandeurs.map(g => { const e = c.etal[g] || {}; const l = LIB[g] || [g, "", 1000];
+      return `<tr><td>${l[0]}<small>décalage en ${l[1]}</small></td>
+        <td><input data-ep="${g}" type="number" inputmode="decimal" step="0.001" value="${e.pente ?? 1}" aria-label="Pente ${l[0]}"></td>
+        <td><input data-ed="${g}" type="number" inputmode="decimal" step="0.1" value="${e.decalage ?? 0}" aria-label="Décalage ${l[0]}"></td></tr>`; }).join("");
+    d.innerHTML = `<div class="tete"><b>${i + 1}.</b><input data-k="nom" type="text" maxlength="12" value="${(c.nom || "").replace(/"/g, "&quot;")}" aria-label="Nom du capteur">
+        <button type="button" data-a="haut" title="Monter"${i ? "" : " disabled"}>↑</button><button type="button" data-a="suppr" title="Retirer">✕</button></div>
+      <div class="val"></div>
+      <div class="ligne"><select data-k="type" aria-label="Type">${types}</select>${adr}</div>
+      <div class="gr">${gr}</div>
+      ${et ? `<table class="etal"><thead><tr><th>Étalonnage</th><th>Pente</th><th>Décalage</th></tr></thead><tbody>${et}</tbody></table>` : ""}`;
+    z.appendChild(d);
+    texteValeurs(d.querySelector(".val"), c);
+  });
+}
+
+$("captListe").addEventListener("input", e => {
+  const d = e.target.closest(".capt"); if (!d) return;
+  const c = captEdit[+d.dataset.i], el = e.target;
+  captModifie = true;
+  if (el.dataset.k === "nom") c.nom = el.value;
+  else if (el.dataset.k === "adr") c.adr = parseInt(el.value, 10);
+  else if (el.dataset.ep) (c.etal[el.dataset.ep] ||= {}).pente = parseFloat(el.value.replace(",", "."));
+  else if (el.dataset.ed) (c.etal[el.dataset.ed] ||= {}).decalage = parseFloat(el.value.replace(",", "."));
+});
+$("captListe").addEventListener("change", e => {
+  const d = e.target.closest(".capt"); if (!d) return;
+  const i = +d.dataset.i, c = captEdit[i], el = e.target;
+  captModifie = true;
+  if (el.dataset.k === "type") {
+    const t = TYPES[el.value];
+    c.type = el.value; c.grandeurs = [...t.gr]; c.adr = t.broche ? 4 : t.adr[0];
+    if (!c.nom || Object.keys(TYPES).includes(c.nom)) c.nom = el.value;
+    delete c.present; dessinerCapteurs();
+  } else if (el.dataset.g) {
+    c.grandeurs = el.checked ? [...new Set([...c.grandeurs, el.dataset.g])] : c.grandeurs.filter(g => g !== el.dataset.g);
+    dessinerCapteurs();
+  }
+});
+$("captListe").addEventListener("click", e => {
+  const b = e.target.closest("button[data-a]"); if (!b) return;
+  const i = +b.closest(".capt").dataset.i;
+  captModifie = true;
+  if (b.dataset.a === "suppr") captEdit.splice(i, 1);
+  if (b.dataset.a === "haut" && i > 0) [captEdit[i - 1], captEdit[i]] = [captEdit[i], captEdit[i - 1]];
+  dessinerCapteurs();
+});
+$("btnCaptAjout").addEventListener("click", () => {
+  if (captEdit.length >= 8) return note("noteCapt", "8 capteurs au plus.", "err");
+  captEdit.push({nom: "bme280", type: "bme280", adr: 0x76, grandeurs: [...TYPES.bme280.gr], etal: {}});
+  captModifie = true;
+  dessinerCapteurs();
+});
+$("btnCaptDetect").addEventListener("click", () => { note("noteCapt", "Recherche sur le bus I2C…"); envoyer({cmd: "detecter"}, "detect"); });
+
+function ajouterDetectes(trouves){
+  let n = 0;
+  for (const t of trouves) {
+    if (captEdit.some(c => c.type === t.type && c.adr === t.adr) || captEdit.length >= 8 || !TYPES[t.type]) continue;
+    const deja = new Set(captEdit.flatMap(c => c.grandeurs));
+    const gr = TYPES[t.type].gr.filter(g => !deja.has(g));
+    captEdit.push({nom: t.type, type: t.type, adr: t.adr, grandeurs: gr.length ? gr : [...TYPES[t.type].gr], etal: {}});
+    n++;
+  }
+  if (n) { captModifie = true; dessinerCapteurs(); }
+  const liste = trouves.map(t => (TYPES[t.type] ? TYPES[t.type].nom : t.type) + " " + hex(t.adr)).join(", ");
+  note("noteCapt", trouves.length ? `Trouvé : ${liste}. ${n ? n + " ajouté(s) à la liste — vérifiez, nommez, puis « Enregistrer la liste »." : "Déjà dans la liste."}`
+                                  : "Aucun capteur connu trouvé sur le bus I2C (vérifiez les broches SDA/SCL dans Administration).", trouves.length ? "ok" : "err");
+}
+
+$("btnCapt").addEventListener("click", () => {
+  const liste = [];
+  for (const [i, c] of captEdit.entries()) {
+    const nom = (c.nom || "").trim();
+    if (!nom) return note("noteCapt", `Capteur ${i + 1} : donnez-lui un nom.`, "err");
+    if (new TextEncoder().encode(nom).length > 12) return note("noteCapt", `Capteur ${i + 1} : nom trop long (12 caractères au plus).`, "err");
+    if (!c.grandeurs.length) return note("noteCapt", `Capteur ${i + 1} : cochez au moins une grandeur.`, "err");
+    if (TYPES[c.type].broche && !(c.adr >= 0 && c.adr <= 48)) return note("noteCapt", `Capteur ${i + 1} : broche invalide.`, "err");
+    const etal = {};
+    for (const g of c.grandeurs) {
+      const e = c.etal[g]; if (!e) continue;
+      const lim = LIB[g][2], pmax = g === "bat12_mv" ? 20 : 2, pmin = g === "bat12_mv" ? 0.1 : 0.5;
+      if (e.pente != null && !(e.pente >= pmin && e.pente <= pmax)) return note("noteCapt", `Capteur ${i + 1}, ${LIB[g][0]} : pente entre ${pmin} et ${pmax}.`, "err");
+      if (e.decalage != null && !(Math.abs(e.decalage) <= lim)) return note("noteCapt", `Capteur ${i + 1}, ${LIB[g][0]} : décalage entre −${lim} et +${lim}.`, "err");
+      etal[g] = {pente: e.pente ?? 1, decalage: e.decalage ?? 0};
+    }
+    liste.push({nom, type: c.type, adr: c.adr, grandeurs: c.grandeurs, etal});
+  }
+  note("noteCapt", "Envoi…");
+  envoyer({capteurs_liste: liste}, "capt");
 });
 
 const CHAMPS_ADMIN = ["comm","wifiSsid","sbUrl","sbTable","releve","bSda","bScl","bSect","loraJoin"];

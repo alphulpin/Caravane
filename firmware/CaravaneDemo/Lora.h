@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.h — firmware CaravaneDemo, version 0.10.3 — dernière modification : 2026-11-21
+// Lora.h — firmware CaravaneDemo, version 0.11.0 — dernière modification : 2026-11-29
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -36,6 +36,8 @@ public:
   // Renvoie true si la trame est partie.
   bool envoyer(const uint8_t* donnees, size_t taille, uint8_t port);
 
+  // Taille maximale d'une trame au débit actuel (51 octets au plus lent, SF10 à SF12)
+  size_t chargeMax();
   // À appeler juste avant la veille profonde (copie la session en mémoire RTC)
   void sauverSession();
   // Oublie la session ; avec aussiNonces, oublie aussi les nonces (nouvelle clé : la carte repart
@@ -52,6 +54,6 @@ private:
 };
 
 // Trame binaire d'un relevé (port 1). Format décrit dans docs/donnees.md, décodée par
-// ttn/decodeur.js. Renvoie la taille écrite dans « sortie » (24 octets suffisent).
+// ttn/decodeur.js. Renvoie la taille écrite dans « sortie » (43 octets au plus).
 struct Releve;
 size_t trameReleve(const Releve& r, uint8_t* sortie);
