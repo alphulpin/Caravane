@@ -44,7 +44,7 @@ panels = [
   # Dernière valeur de chaque grandeur choisie, pour chaque carte choisie
   # Dernière valeur de chaque grandeur choisie, pour chaque carte choisie, avec une flèche de
   # tendance : pente (régression linéaire) des relevés de l'heure qui précède le dernier relevé,
-  # comparée à un seuil propre à la grandeur (en dessous : stable « → » ; au-delà de 3 fois : ↑ ↓).
+  # comparée à un seuil propre à la grandeur (en dessous : stable « ➡ » ; au-delà de 3 fois : ⬆ ⬇).
   panneau("stat", "Dernières valeurs", 0, 0, 18, 5,
           [cible("with derniers as (\n"
                  "  select distinct on (appareil, grandeur) appareil, nom, grandeur, libelle, unite, valeur, horodatage\n"
@@ -65,21 +65,25 @@ panels = [
                  "           when 'eco2_ppm' then 50 when 'tvoc_ppb' then 20 when 'vbat_mv' then 20\n"
                  "           when 'bat12_mv' then 50 else greatest(abs(d.valeur) * 0.01, 0.01) end as seuil\n"
                  "  from derniers d join pentes p using (appareil, grandeur))\n"
-                 "select nom || ' · ' || libelle || coalesce(' (' || unite || ')', '')\n"
-                 "       || case when n < 2 or par_heure is null then ''\n"
-                 "               when par_heure >  3 * seuil then '  ↑'\n"
-                 "               when par_heure >      seuil then '  ↗'\n"
-                 "               when par_heure < -3 * seuil then '  ↓'\n"
-                 "               when par_heure <     -seuil then '  ↘'\n"
-                 "               else '  →' end as \"grandeur\", valeur\n"
+                 "select case when n < 2 or par_heure is null then ''\n"
+                 "            when par_heure >  3 * seuil then '⬆ '\n"
+                 "            when par_heure >      seuil then '⬈ '\n"
+                 "            when par_heure < -3 * seuil then '⬇ '\n"
+                 "            when par_heure <     -seuil then '⬊ '\n"
+                 "            else '➡ ' end\n"
+                 "       || libelle || coalesce(' (' || unite || ')', '')\n"
+                 "       -- nom de la carte seulement si plusieurs cartes sont affichées\n"
+                 "       || case when (select count(distinct appareil) from seuils) > 1 then ' · ' || nom else '' end\n"
+                 "       as \"grandeur\", valeur\n"
                  "from seuils\n"
                  "order by appareil, grandeur", "table")],
-          {"decimals": 1, "color": {"mode": "fixed", "fixedColor": "blue"}},
+          {"color": {"mode": "fixed", "fixedColor": "blue"}},
           {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "/^valeur$/", "values": True},
+           "text": {"titleSize": 20, "valueSize": 40},
            "colorMode": "value", "graphMode": "none", "textMode": "value_and_name", "justifyMode": "auto",
            "orientation": "auto", "showPercentChange": False},
-          description="Flèche : tendance sur l'heure précédant le dernier relevé (→ stable, ↗ ↘ en hausse / baisse, "
-                      "↑ ↓ nette). Seuils par heure : 0,3 °C, 2 %, 0,5 hPa, 20 mV (LiPo), 50 mV (batterie)."),
+          description="Flèche : tendance sur l'heure précédant le dernier relevé (➡ stable, ⬈ ⬊ en hausse / baisse, "
+                      "⬆ ⬇ nette). Seuils par heure : 0,3 °C, 2 %, 0,5 hPa, 20 mV (LiPo), 50 mV (batterie)."),
   panneau("stat", "Dernier relevé", 18, 0, 6, 5,
           [cible("select " + CARTE + " as carte, extract(epoch from max(" + T + ")) * 1000 as \"dernier relevé\"\n"
                  "from " + JOIN + "\nwhere r.appareil in ($carte)\ngroup by 1", "table")],

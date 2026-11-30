@@ -116,12 +116,11 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "with derniers as (\n  select distinct on (appareil, grandeur) appareil, nom, grandeur, libelle, unite, valeur, horodatage\n  from caravane_series\n  where appareil in ($carte) and grandeur in ($grandeur)\n  order by appareil, grandeur, horodatage desc),\npentes as (\n  select d.appareil, d.grandeur, count(*) as n,\n         regr_slope(s.valeur, extract(epoch from s.horodatage)) * 3600 as par_heure\n  from derniers d\n  join caravane_series s on s.appareil = d.appareil and s.grandeur = d.grandeur\n   and s.horodatage > d.horodatage - interval '1 hour'\n  group by 1, 2),\nseuils as (\n  select d.*, p.n, p.par_heure,\n         case regexp_replace(d.grandeur, '_[0-9]+$', '')\n           when 'temp_c' then 0.3 when 'hum_pct' then 2 when 'press_hpa' then 0.5\n           when 'eco2_ppm' then 50 when 'tvoc_ppb' then 20 when 'vbat_mv' then 20\n           when 'bat12_mv' then 50 else greatest(abs(d.valeur) * 0.01, 0.01) end as seuil\n  from derniers d join pentes p using (appareil, grandeur))\nselect nom || ' · ' || libelle || coalesce(' (' || unite || ')', '')\n       || case when n < 2 or par_heure is null then ''\n               when par_heure >  3 * seuil then '  ↑'\n               when par_heure >      seuil then '  ↗'\n               when par_heure < -3 * seuil then '  ↓'\n               when par_heure <     -seuil then '  ↘'\n               else '  →' end as \"grandeur\", valeur\nfrom seuils\norder by appareil, grandeur"
+          "rawSql": "with derniers as (\n  select distinct on (appareil, grandeur) appareil, nom, grandeur, libelle, unite, valeur, horodatage\n  from caravane_series\n  where appareil in ($carte) and grandeur in ($grandeur)\n  order by appareil, grandeur, horodatage desc),\npentes as (\n  select d.appareil, d.grandeur, count(*) as n,\n         regr_slope(s.valeur, extract(epoch from s.horodatage)) * 3600 as par_heure\n  from derniers d\n  join caravane_series s on s.appareil = d.appareil and s.grandeur = d.grandeur\n   and s.horodatage > d.horodatage - interval '1 hour'\n  group by 1, 2),\nseuils as (\n  select d.*, p.n, p.par_heure,\n         case regexp_replace(d.grandeur, '_[0-9]+$', '')\n           when 'temp_c' then 0.3 when 'hum_pct' then 2 when 'press_hpa' then 0.5\n           when 'eco2_ppm' then 50 when 'tvoc_ppb' then 20 when 'vbat_mv' then 20\n           when 'bat12_mv' then 50 else greatest(abs(d.valeur) * 0.01, 0.01) end as seuil\n  from derniers d join pentes p using (appareil, grandeur))\nselect case when n < 2 or par_heure is null then ''\n            when par_heure >  3 * seuil then '⬆ '\n            when par_heure >      seuil then '⬈ '\n            when par_heure < -3 * seuil then '⬇ '\n            when par_heure <     -seuil then '⬊ '\n            else '➡ ' end\n       || libelle || coalesce(' (' || unite || ')', '')\n       -- nom de la carte seulement si plusieurs cartes sont affichées\n       || case when (select count(distinct appareil) from seuils) > 1 then ' · ' || nom else '' end\n       as \"grandeur\", valeur\nfrom seuils\norder by appareil, grandeur"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "decimals": 1,
           "color": {
             "mode": "fixed",
             "fixedColor": "blue"
@@ -137,6 +136,10 @@
           "fields": "/^valeur$/",
           "values": true
         },
+        "text": {
+          "titleSize": 20,
+          "valueSize": 40
+        },
         "colorMode": "value",
         "graphMode": "none",
         "textMode": "value_and_name",
@@ -144,7 +147,7 @@
         "orientation": "auto",
         "showPercentChange": false
       },
-      "description": "Flèche : tendance sur l'heure précédant le dernier relevé (→ stable, ↗ ↘ en hausse / baisse, ↑ ↓ nette). Seuils par heure : 0,3 °C, 2 %, 0,5 hPa, 20 mV (LiPo), 50 mV (batterie)."
+      "description": "Flèche : tendance sur l'heure précédant le dernier relevé (➡ stable, ⬈ ⬊ en hausse / baisse, ⬆ ⬇ nette). Seuils par heure : 0,3 °C, 2 %, 0,5 hPa, 20 mV (LiPo), 50 mV (batterie)."
     },
     {
       "id": 2,
