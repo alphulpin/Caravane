@@ -30,7 +30,7 @@ def panneau(typ, titre, x, y, w, h, cibles, defauts=None, opts=None, **autres):
     p.update(autres)
     return p
 
-ts_def = {"custom": {"lineWidth": 2, "fillOpacity": 8, "showPoints": "auto", "spanNulls": False,
+ts_def = {"custom": {"lineWidth": 2, "fillOpacity": 8, "showPoints": "never", "spanNulls": False,
                      "drawStyle": "line", "lineInterpolation": "smooth"}}
 ts_opts = {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": True},
            "tooltip": {"mode": "multi", "sort": "none"}}
@@ -42,16 +42,44 @@ JOIN = "caravane_releves r left join caravane_cartes k using (appareil)"
 
 panels = [
   # Dernière valeur de chaque grandeur choisie, pour chaque carte choisie
+  # Dernière valeur de chaque grandeur choisie, pour chaque carte choisie, avec une flèche de
+  # tendance : pente (régression linéaire) des relevés de l'heure qui précède le dernier relevé,
+  # comparée à un seuil propre à la grandeur (en dessous : stable « → » ; au-delà de 3 fois : ↑ ↓).
   panneau("stat", "Dernières valeurs", 0, 0, 18, 5,
-          [cible("select distinct on (appareil, grandeur)\n"
-                 "  nom || ' · ' || libelle || coalesce(' (' || unite || ')', '') as \"grandeur\", valeur\n"
-                 "from caravane_series\n"
-                 "where appareil in ($carte) and grandeur in ($grandeur)\n"
-                 "order by appareil, grandeur, horodatage desc", "table")],
+          [cible("with derniers as (\n"
+                 "  select distinct on (appareil, grandeur) appareil, nom, grandeur, libelle, unite, valeur, horodatage\n"
+                 "  from caravane_series\n"
+                 "  where appareil in ($carte) and grandeur in ($grandeur)\n"
+                 "  order by appareil, grandeur, horodatage desc),\n"
+                 "pentes as (\n"
+                 "  select d.appareil, d.grandeur, count(*) as n,\n"
+                 "         regr_slope(s.valeur, extract(epoch from s.horodatage)) * 3600 as par_heure\n"
+                 "  from derniers d\n"
+                 "  join caravane_series s on s.appareil = d.appareil and s.grandeur = d.grandeur\n"
+                 "   and s.horodatage > d.horodatage - interval '1 hour'\n"
+                 "  group by 1, 2),\n"
+                 "seuils as (\n"
+                 "  select d.*, p.n, p.par_heure,\n"
+                 "         case regexp_replace(d.grandeur, '_[0-9]+$', '')\n"
+                 "           when 'temp_c' then 0.3 when 'hum_pct' then 2 when 'press_hpa' then 0.5\n"
+                 "           when 'eco2_ppm' then 50 when 'tvoc_ppb' then 20 when 'vbat_mv' then 20\n"
+                 "           when 'bat12_mv' then 50 else greatest(abs(d.valeur) * 0.01, 0.01) end as seuil\n"
+                 "  from derniers d join pentes p using (appareil, grandeur))\n"
+                 "select nom || ' · ' || libelle || coalesce(' (' || unite || ')', '')\n"
+                 "       || case when n < 2 or par_heure is null then ''\n"
+                 "               when par_heure >  3 * seuil then '  ↑'\n"
+                 "               when par_heure >      seuil then '  ↗'\n"
+                 "               when par_heure < -3 * seuil then '  ↓'\n"
+                 "               when par_heure <     -seuil then '  ↘'\n"
+                 "               else '  →' end as \"grandeur\", valeur\n"
+                 "from seuils\n"
+                 "order by appareil, grandeur", "table")],
           {"decimals": 1, "color": {"mode": "fixed", "fixedColor": "blue"}},
           {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "/^valeur$/", "values": True},
            "colorMode": "value", "graphMode": "none", "textMode": "value_and_name", "justifyMode": "auto",
-           "orientation": "auto", "showPercentChange": False}),
+           "orientation": "auto", "showPercentChange": False},
+          description="Flèche : tendance sur l'heure précédant le dernier relevé (→ stable, ↗ ↘ en hausse / baisse, "
+                      "↑ ↓ nette). Seuils par heure : 0,3 °C, 2 %, 0,5 hPa, 20 mV (LiPo), 50 mV (batterie)."),
   panneau("stat", "Dernier relevé", 18, 0, 6, 5,
           [cible("select " + CARTE + " as carte, extract(epoch from max(" + T + ")) * 1000 as \"dernier relevé\"\n"
                  "from " + JOIN + "\nwhere r.appareil in ($carte)\ngroup by 1", "table")],
@@ -89,19 +117,22 @@ panels = [
                  "  from (select time, metric, lead(time) over (partition by metric order by time) as suivant from points) p,\n"
                  "       resolution\n"
                  "  where p.suivant - p.time > resolution.trou)\n"
-                 "select * from points\nunion all\nselect * from trous\norder by 1")],
+                 "select * from points\nunion all\nselect * from trous\norder by 2, 1", "table")],
           ts_def, ts_opts, repeat="grandeur", repeatDirection="h", maxPerRow=2,
           overrides_minmax=True,
+          transformations=[{"id": "partitionByValues",
+                             "options": {"fields": ["metric"], "keepFields": False}}],
           description="Jusqu'à 7 jours : chaque relevé. Jusqu'à 90 jours : moyenne horaire. Au-delà : moyenne journalière. "
                       "En vue agrégée, minimum et maximum de la tranche en pointillés."),
   panneau("state-timeline", "Alimentation", 0, 13, 24, 4,
           [cible("select " + T + " as time, " + CARTE + " as metric,\n"
                  "  case when r.secteur then 1 else 0 end as value\n"
                  "from " + JOIN + "\n"
-                 "where r.appareil in ($carte) and r.secteur is not null and $__timeFilter(" + T + ")\norder by 1")],
+                 "where r.appareil in ($carte) and r.secteur is not null and $__timeFilter(" + T + ")\norder by 2, 1", "table")],
           {**alim, "custom": {"fillOpacity": 80, "lineWidth": 0}},
           {"mergeValues": True, "showValue": "never", "alignValue": "left", "rowHeight": 0.8,
-           "legend": {"showLegend": False}}),
+           "legend": {"showLegend": False}},
+          transformations=[{"id": "partitionByValues", "options": {"fields": ["metric"], "keepFields": False}}]),
   panneau("table", "Derniers relevés", 0, 17, 24, 9,
           [cible("select " + T + " as \"heure\", " + CARTE + " as \"carte\", r.releve_id as \"n°\", r.source,\n"
                  "  case when r.secteur then 'secteur' else 'batterie' end as \"alim.\",\n"
@@ -152,7 +183,7 @@ tableau = {
   "title": "Caravane — relevés", "uid": "caravane-releves",
   "description": "Relevés des cartes caravane (dépôt alphulpin/Caravane)", "tags": ["caravane"],
   "timezone": "browser", "editable": True, "graphTooltip": 1, "refresh": "5m",
-  "time": {"from": "now-2d", "to": "now"}, "schemaVersion": 39, "version": 2,
+  "time": {"from": "now-2d", "to": "now"}, "schemaVersion": 39, "version": 3,
   "templating": {"list": [variable("carte", "Carte", var_carte), variable("grandeur", "Grandeur", var_grandeur)]},
   "panels": panels,
   # Changements de configuration marqués sur les courbes

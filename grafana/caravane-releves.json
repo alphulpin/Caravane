@@ -38,7 +38,7 @@
     "to": "now"
   },
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "templating": {
     "list": [
       {
@@ -116,7 +116,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "select distinct on (appareil, grandeur)\n  nom || ' · ' || libelle || coalesce(' (' || unite || ')', '') as \"grandeur\", valeur\nfrom caravane_series\nwhere appareil in ($carte) and grandeur in ($grandeur)\norder by appareil, grandeur, horodatage desc"
+          "rawSql": "with derniers as (\n  select distinct on (appareil, grandeur) appareil, nom, grandeur, libelle, unite, valeur, horodatage\n  from caravane_series\n  where appareil in ($carte) and grandeur in ($grandeur)\n  order by appareil, grandeur, horodatage desc),\npentes as (\n  select d.appareil, d.grandeur, count(*) as n,\n         regr_slope(s.valeur, extract(epoch from s.horodatage)) * 3600 as par_heure\n  from derniers d\n  join caravane_series s on s.appareil = d.appareil and s.grandeur = d.grandeur\n   and s.horodatage > d.horodatage - interval '1 hour'\n  group by 1, 2),\nseuils as (\n  select d.*, p.n, p.par_heure,\n         case regexp_replace(d.grandeur, '_[0-9]+$', '')\n           when 'temp_c' then 0.3 when 'hum_pct' then 2 when 'press_hpa' then 0.5\n           when 'eco2_ppm' then 50 when 'tvoc_ppb' then 20 when 'vbat_mv' then 20\n           when 'bat12_mv' then 50 else greatest(abs(d.valeur) * 0.01, 0.01) end as seuil\n  from derniers d join pentes p using (appareil, grandeur))\nselect nom || ' · ' || libelle || coalesce(' (' || unite || ')', '')\n       || case when n < 2 or par_heure is null then ''\n               when par_heure >  3 * seuil then '  ↑'\n               when par_heure >      seuil then '  ↗'\n               when par_heure < -3 * seuil then '  ↓'\n               when par_heure <     -seuil then '  ↘'\n               else '  →' end as \"grandeur\", valeur\nfrom seuils\norder by appareil, grandeur"
         }
       ],
       "fieldConfig": {
@@ -143,7 +143,8 @@
         "justifyMode": "auto",
         "orientation": "auto",
         "showPercentChange": false
-      }
+      },
+      "description": "Flèche : tendance sur l'heure précédant le dernier relevé (→ stable, ↗ ↘ en hausse / baisse, ↑ ↓ nette). Seuils par heure : 0,3 °C, 2 %, 0,5 hPa, 20 mV (LiPo), 50 mV (batterie)."
     },
     {
       "id": 2,
@@ -224,9 +225,9 @@
           },
           "refId": "A",
           "editorMode": "code",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
-          "rawSql": "with plage as (select $__timeTo()::timestamptz - $__timeFrom()::timestamptz as d),\nresolution as (\n  select case when d <= interval '7 days' then 'brut'\n              when d <= interval '90 days' then 'heure' else 'jour' end as r,\n         case when d <= interval '7 days' then interval '1 hour'\n              when d <= interval '90 days' then interval '3 hours' else interval '2 days' end as trou\n  from plage),\npoints as (\n  select s.horodatage as time, s.nom as metric, s.valeur as value\n  from caravane_series s, resolution\n  where resolution.r = 'brut'\n    and s.appareil in ($carte) and s.grandeur = '$grandeur' and $__timeFilter(s.horodatage)\n  union all\n  select a.debut, coalesce(k.nom, a.appareil) || m.suffixe,\n         case m.suffixe when '' then a.moyenne when ' · min' then a.mini else a.maxi end\n  from caravane_agregats a\n  left join caravane_cartes k using (appareil)\n  cross join resolution\n  cross join (values (''), (' · min'), (' · max')) m(suffixe)\n  where a.periode = resolution.r\n    and a.appareil in ($carte) and a.grandeur = '$grandeur' and $__timeFilter(a.debut)),\ntrous as (\n  select p.time + interval '1 second' as time, p.metric, null::double precision as value\n  from (select time, metric, lead(time) over (partition by metric order by time) as suivant from points) p,\n       resolution\n  where p.suivant - p.time > resolution.trou)\nselect * from points\nunion all\nselect * from trous\norder by 1"
+          "rawSql": "with plage as (select $__timeTo()::timestamptz - $__timeFrom()::timestamptz as d),\nresolution as (\n  select case when d <= interval '7 days' then 'brut'\n              when d <= interval '90 days' then 'heure' else 'jour' end as r,\n         case when d <= interval '7 days' then interval '1 hour'\n              when d <= interval '90 days' then interval '3 hours' else interval '2 days' end as trou\n  from plage),\npoints as (\n  select s.horodatage as time, s.nom as metric, s.valeur as value\n  from caravane_series s, resolution\n  where resolution.r = 'brut'\n    and s.appareil in ($carte) and s.grandeur = '$grandeur' and $__timeFilter(s.horodatage)\n  union all\n  select a.debut, coalesce(k.nom, a.appareil) || m.suffixe,\n         case m.suffixe when '' then a.moyenne when ' · min' then a.mini else a.maxi end\n  from caravane_agregats a\n  left join caravane_cartes k using (appareil)\n  cross join resolution\n  cross join (values (''), (' · min'), (' · max')) m(suffixe)\n  where a.periode = resolution.r\n    and a.appareil in ($carte) and a.grandeur = '$grandeur' and $__timeFilter(a.debut)),\ntrous as (\n  select p.time + interval '1 second' as time, p.metric, null::double precision as value\n  from (select time, metric, lead(time) over (partition by metric order by time) as suivant from points) p,\n       resolution\n  where p.suivant - p.time > resolution.trou)\nselect * from points\nunion all\nselect * from trous\norder by 2, 1"
         }
       ],
       "fieldConfig": {
@@ -234,7 +235,7 @@
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 8,
-            "showPoints": "auto",
+            "showPoints": "never",
             "spanNulls": false,
             "drawStyle": "line",
             "lineInterpolation": "smooth"
@@ -283,6 +284,17 @@
       "repeat": "grandeur",
       "repeatDirection": "h",
       "maxPerRow": 2,
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "metric"
+            ],
+            "keepFields": false
+          }
+        }
+      ],
       "description": "Jusqu'à 7 jours : chaque relevé. Jusqu'à 90 jours : moyenne horaire. Au-delà : moyenne journalière. En vue agrégée, minimum et maximum de la tranche en pointillés."
     },
     {
@@ -307,9 +319,9 @@
           },
           "refId": "A",
           "editorMode": "code",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
-          "rawSql": "select r.horodatage as time, coalesce(k.nom, r.appareil) as metric,\n  case when r.secteur then 1 else 0 end as value\nfrom caravane_releves r left join caravane_cartes k using (appareil)\nwhere r.appareil in ($carte) and r.secteur is not null and $__timeFilter(r.horodatage)\norder by 1"
+          "rawSql": "select r.horodatage as time, coalesce(k.nom, r.appareil) as metric,\n  case when r.secteur then 1 else 0 end as value\nfrom caravane_releves r left join caravane_cartes k using (appareil)\nwhere r.appareil in ($carte) and r.secteur is not null and $__timeFilter(r.horodatage)\norder by 2, 1"
         }
       ],
       "fieldConfig": {
@@ -344,7 +356,18 @@
         "legend": {
           "showLegend": false
         }
-      }
+      },
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "metric"
+            ],
+            "keepFields": false
+          }
+        }
+      ]
     },
     {
       "id": 5,

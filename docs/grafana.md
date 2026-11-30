@@ -3,8 +3,8 @@
 Grafana lit directement la base Supabase avec un compte en lecture seule. Le tableau de bord prêt à importer est `grafana/caravane-releves.json`.
 
 Ce qu'il affiche, pour les cartes et grandeurs choisies (listes « Carte » et « Grandeur » en haut) :
-- dernière valeur de chaque grandeur, heure du dernier relevé ;
-- une courbe par grandeur (une série par carte) : un nouveau capteur apparaît tout seul dans la liste ; résolution automatique selon la plage (relevés jusqu'à 7 jours, moyennes horaires jusqu'à 90 jours, journalières au-delà, avec min/max en pointillés) ;
+- dernière valeur de chaque grandeur avec une flèche de tendance sur l'heure précédant le dernier relevé (→ stable, ↗ ↘ hausse / baisse, ↑ ↓ nette ; seuils par heure : 0,3 °C, 2 %, 0,5 hPa, 20 mV LiPo, 50 mV batterie), heure du dernier relevé ;
+- une courbe par grandeur (une série par carte) : un nouveau capteur apparaît tout seul dans la liste ; résolution automatique selon la plage (relevés jusqu'à 7 jours, moyennes horaires jusqu'à 90 jours, journalières au-delà, avec min/max en pointillés). Chaque carte est une série séparée (transformation « Partition by values ») : sinon Grafana aligne les horodatages des cartes et intercale des vides qui réduisent les courbes à des points ;
 - bandeau secteur / batterie dans le temps ;
 - tableau des 200 derniers relevés.
 
