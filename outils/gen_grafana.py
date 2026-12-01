@@ -75,7 +75,7 @@ panels = [
                  "              when par_heure < -3 * seuil then '⬇ '\n"
                  "              when par_heure <     -seuil then '⬊ '\n"
                  "              else '➡ ' end\n"
-                 "         || case when abs(valeur) >= 100 then round(valeur)::text\n"
+                 "         || case when abs(valeur) >= 100 or unite in ('mV', 'dBm', 'ppm', 'ppb') then round(valeur)::text\n"
                  "                 else to_char(valeur, 'FM9990.0') end\n"
                  "         || coalesce(' ' || unite, '') as \"valeur\"\n"
                  "  from seuils\n"
