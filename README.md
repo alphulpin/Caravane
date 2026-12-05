@@ -1,7 +1,7 @@
 # Caravane
 IoT for Caravan utilities management
 
-Domotique de caravane sur carte Heltec (ESP32) : surveillance de l'alimentation (batterie / secteur), mesures d'environnement, réglage par Bluetooth depuis un téléphone, remontée des mesures vers Supabase par Wi-Fi (puis LoRaWAN via TTN), pilotage de la ventilation du frigo à venir.
+Domotique de caravane sur carte Heltec (ESP32) : surveillance de l'alimentation (batterie / secteur), mesures d'environnement, réglage par Bluetooth depuis un téléphone, remontée des mesures vers la base PostgreSQL du VPS par Wi-Fi ou LoRaWAN (via TTN), pilotage de la ventilation du frigo à venir.
 
 ## Contenu du dépôt
 
@@ -9,20 +9,17 @@ Domotique de caravane sur carte Heltec (ESP32) : surveillance de l'alimentation 
 |---|---|
 | `index.html` | Client web du téléphone (Web Bluetooth, Chrome Android), avec page Administration. Publié par GitHub Pages. |
 | `firmware/CaravaneDemo/` | Croquis Arduino de la carte, commun aux Heltec V2 et V3 (ouvrir `CaravaneDemo.ino`). |
-| `supabase/caravane_releves.sql` | Base des relevés : table `caravane_releves` (en-tête + valeurs en JSON), catalogue `caravane_grandeurs`, configuration publiée `caravane_config`, vues `caravane_series` (carte / grandeur / date / valeur) et `caravane_cartes`, droits (insertion seule avec la clé publique). |
-| `supabase/grafana_lecture.sql` | Compte en lecture seule pour Grafana. |
-| `grafana/caravane-releves.json` | Tableau de bord Grafana à importer (voir `docs/grafana.md`). |
+| `grafana/caravane-releves.json` | Tableau de bord Grafana, chargé automatiquement par le Grafana du VPS (voir `docs/grafana.md`). |
 | `docs/protocole-ble.md` | Protocole Bluetooth carte ↔ téléphone (champs JSON). |
 | `docs/cablage.md` | Brochage des capteurs et du contact secteur, pour V2 et V3. |
-| `docs/grafana.md` | Visualisation des relevés dans Grafana Cloud, pas à pas. |
-| `supabase/caravane_agregats.sql` | Agrégats horaires et journaliers, conservation des relevés bruts (1 an), tâches planifiées `pg_cron`. À lancer après `caravane_releves.sql`. |
-| `docs/donnees.md` | Modèle de données et trame LoRa prévue. |
-| `supabase/caravane_ttn.sql` | Fonction appelée par le webhook TTN : range les relevés LoRa dans `caravane_releves`. |
+| `docs/grafana.md` | Visualisation des relevés dans Grafana (grafana.apidev.biz). |
+| `docs/donnees.md` | Modèle de données (base PostgreSQL) et trames LoRa. |
 | `ttn/decodeur.js` | Décodeur TTN des trames LoRa (Payload formatters > Uplink). |
 | `docs/passerelle-ttn.md` | Mise en service de la passerelle Dragino LPS8N et de l’application TTN. |
 | `outils/gen_grafana.py` | Génère le tableau de bord Grafana. |
 
-À venir : décodeur de trames TTN et webhook vers Supabase (mode LoRa).
+La base (schéma SQL), Node-RED et Grafana sont décrits dans le dépôt infra du VPS (`~/infra`, voir son README).
+Les anciens scripts Supabase (dossier `supabase/`) ont été retirés : ils restent dans l'historique git.
 
 ## Firmware
 
@@ -38,26 +35,31 @@ Domotique de caravane sur carte Heltec (ESP32) : surveillance de l'alimentation 
 Le modèle est reconnu à la compilation (ESP32-S3 → V3, ESP32 → V2) ; un même binaire ne peut pas servir aux deux puces.
 
 ### Identification
-- **Nom** : choisi depuis le téléphone, gardé en flash, affiché en première ligne de l'écran (« Hello world » tant qu'il n'est pas défini) et publié dans Supabase.
-- **N° de série** : l'adresse MAC d'usine de la puce (12 chiffres hexadécimaux), affichée après « bonjour! » ; c'est la clé `appareil` dans Supabase.
+- **Nom** : choisi depuis le téléphone, gardé en flash, affiché en première ligne de l'écran (« Hello world » tant qu'il n'est pas défini) et publié dans la base.
+- **N° de série** : l'adresse MAC d'usine de la puce (12 chiffres hexadécimaux), affichée après « bonjour! » ; c'est la clé `appareil` dans la base.
 - **DevEUI** (V3, LoRaWAN) : l'adresse MAC avec `FFFE` au milieu, à déclarer dans TTN.
 
 ### Modes de fonctionnement
 - **Relevés** : à chaque démarrage et à chaque réveil, puis toutes les 15 min (réglable) si la carte reste éveillée. Ils sont gardés en flash (1000 au plus, ≈ 10 jours à 4 par heure) avec une marque « publié ».
 - **Aucune communication** : sur batterie, veille profonde après 5 min sans activité ; réveil toutes les 15 min pour un relevé éclair (sans écran ni Bluetooth), par le bouton ou au retour du secteur.
 - **Secteur** : pas de veille, qualité d'air (CCS811) active ; l'écran s'éteint après 5 min sans activité.
-- **Wi-Fi** : pas de veille, capteur de qualité d'air maintenu chaud, heure réglée par Internet (NTP), publication dans Supabase de **tous les relevés non publiés**, y compris ceux accumulés hors connexion.
+- **Wi-Fi** : pas de veille, capteur de qualité d'air maintenu chaud, heure réglée par Internet (NTP), publication sur le serveur de **tous les relevés non publiés**, y compris ceux accumulés hors connexion.
 - **LoRa** : à venir (V3) ; seul le dernier relevé sera envoyé.
 
-Tout se règle depuis le client web : nom de la carte (Réglages) ; étalonnage pente/décalage de chaque grandeur ; mode de communication, réseau Wi-Fi (recherche depuis la carte), Supabase, période des relevés, broches (Administration).
+Tout se règle depuis le client web : nom de la carte (Réglages) ; étalonnage pente/décalage de chaque grandeur ; mode de communication, réseau Wi-Fi (recherche depuis la carte), serveur (adresse et clé), période des relevés, broches (Administration).
 
-## Supabase
+## Serveur (base PostgreSQL du VPS)
 
-1. Dans le projet Supabase : SQL Editor > coller `supabase/caravane_releves.sql` > Run. (Relançable ; reprend les lignes de l'ancienne table `caravane_mesures` si elle existe.)
-   Puis, de même, `supabase/caravane_agregats.sql` (agrégats et tâches planifiées).
-2. Project Settings > API : copier l'URL du projet et la clé publique (`anon` ou `publishable`).
-3. Dans le client web, Administration > Supabase : coller l'URL et la clé, Enregistrer.
-4. Visualisation : voir `docs/grafana.md`.
+Les cartes en Wi-Fi publient sur `https://domotique.apidev.biz/rest/v1/caravane_releves` (et
+`.../caravane_config`) : Node-RED y reproduit l'ancienne API REST de Supabase (mêmes chemins,
+201 enregistré, 409 doublon), le firmware n'a donc pas changé. Les relevés LoRa arrivent par TTN
+(MQTT, voir `docs/passerelle-ttn.md`).
+
+1. Dans le client web, Administration > Serveur : adresse `https://domotique.apidev.biz`, clé =
+   `CARTES_API_KEY` du fichier `~/infra/.env` du VPS, Enregistrer.
+2. Visualisation : voir `docs/grafana.md`.
+
+(Dans le firmware et le protocole Bluetooth, les réglages gardent leurs noms d'origine `sb_url` / `sb_cle`.)
 
 ## Client téléphone
 

@@ -1,14 +1,4 @@
 {
-  "__inputs": [
-    {
-      "name": "DS_SUPABASE",
-      "label": "Supabase (PostgreSQL)",
-      "description": "Base Supabase du projet caravane",
-      "type": "datasource",
-      "pluginId": "grafana-postgresql-datasource",
-      "pluginName": "PostgreSQL"
-    }
-  ],
   "__requires": [
     {
       "type": "datasource",
@@ -47,10 +37,10 @@
         "type": "query",
         "datasource": {
           "type": "grafana-postgresql-datasource",
-          "uid": "${DS_SUPABASE}"
+          "uid": "domotique-pg"
         },
-        "query": "select coalesce(nom, appareil) as __text, appareil as __value from caravane_cartes order by 1",
-        "definition": "select coalesce(nom, appareil) as __text, appareil as __value from caravane_cartes order by 1",
+        "query": "select coalesce(nom, appareil) as __text, appareil as __value from appareils\nwhere appareil ~ '^[0-9A-F]{12}$' order by 1",
+        "definition": "select coalesce(nom, appareil) as __text, appareil as __value from appareils\nwhere appareil ~ '^[0-9A-F]{12}$' order by 1",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -71,10 +61,10 @@
         "type": "query",
         "datasource": {
           "type": "grafana-postgresql-datasource",
-          "uid": "${DS_SUPABASE}"
+          "uid": "domotique-pg"
         },
-        "query": "select __text, __value from (\n  select distinct on (s.grandeur) s.libelle || coalesce(' (' || s.unite || ')', '') as __text,\n         s.grandeur as __value, coalesce(g.ordre, 999) as ordre\n  from caravane_series s\n  left join caravane_grandeurs g on g.code = regexp_replace(s.grandeur, '_[0-9]+$', '')\n  where s.appareil in ($carte) and s.horodatage > now() - interval '90 days'\n  order by s.grandeur, s.horodatage desc) x\norder by ordre, __value",
-        "definition": "select __text, __value from (\n  select distinct on (s.grandeur) s.libelle || coalesce(' (' || s.unite || ')', '') as __text,\n         s.grandeur as __value, coalesce(g.ordre, 999) as ordre\n  from caravane_series s\n  left join caravane_grandeurs g on g.code = regexp_replace(s.grandeur, '_[0-9]+$', '')\n  where s.appareil in ($carte) and s.horodatage > now() - interval '90 days'\n  order by s.grandeur, s.horodatage desc) x\norder by ordre, __value",
+        "query": "select __text, __value from (\n  select distinct on (s.grandeur) s.libelle || coalesce(' (' || s.unite || ')', '') as __text,\n         s.grandeur as __value, coalesce(g.ordre, 999) as ordre\n  from series s\n  left join grandeurs g on g.code = regexp_replace(s.grandeur, '_[0-9]+$', '')\n  where s.appareil in ($carte) and s.horodatage > now() - interval '90 days'\n  order by s.grandeur, s.horodatage desc) x\norder by ordre, __value",
+        "definition": "select __text, __value from (\n  select distinct on (s.grandeur) s.libelle || coalesce(' (' || s.unite || ')', '') as __text,\n         s.grandeur as __value, coalesce(g.ordre, 999) as ordre\n  from series s\n  left join grandeurs g on g.code = regexp_replace(s.grandeur, '_[0-9]+$', '')\n  where s.appareil in ($carte) and s.horodatage > now() - interval '90 days'\n  order by s.grandeur, s.horodatage desc) x\norder by ordre, __value",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -98,7 +88,7 @@
       "title": "${carte:text}",
       "datasource": {
         "type": "grafana-postgresql-datasource",
-        "uid": "${DS_SUPABASE}"
+        "uid": "domotique-pg"
       },
       "gridPos": {
         "x": 0,
@@ -110,13 +100,13 @@
         {
           "datasource": {
             "type": "grafana-postgresql-datasource",
-            "uid": "${DS_SUPABASE}"
+            "uid": "domotique-pg"
           },
           "refId": "A",
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "with derniers as (\n  select distinct on (grandeur) grandeur, libelle, unite, valeur, horodatage\n  from caravane_series\n  where appareil = '$carte' and grandeur in ($grandeur)\n  order by grandeur, horodatage desc),\npentes as (\n  select d.grandeur, count(*) as n,\n         regr_slope(s.valeur, extract(epoch from s.horodatage)) * 3600 as par_heure\n  from derniers d\n  join caravane_series s on s.appareil = '$carte' and s.grandeur = d.grandeur\n   and s.horodatage > d.horodatage - interval '1 hour'\n  group by 1),\nseuils as (\n  select d.*, p.n, p.par_heure,\n         case regexp_replace(d.grandeur, '_[0-9]+$', '')\n           when 'temp_c' then 0.3 when 'hum_pct' then 2 when 'press_hpa' then 0.5\n           when 'eco2_ppm' then 50 when 'tvoc_ppb' then 20 when 'vbat_mv' then 20\n           when 'bat12_mv' then 50 else greatest(abs(d.valeur) * 0.01, 0.01) end as seuil\n  from derniers d join pentes p using (grandeur)),\nvignettes as (\n  select coalesce((select ordre from caravane_grandeurs g\n                    where g.code = regexp_replace(grandeur, '_[0-9]+$', '')), 900) as rang,\n         grandeur as cle, libelle as \"grandeur\",\n         case when n < 2 or par_heure is null then ''\n              when par_heure >  3 * seuil then '⬆ '\n              when par_heure >      seuil then '⬈ '\n              when par_heure < -3 * seuil then '⬇ '\n              when par_heure <     -seuil then '⬊ '\n              else '➡ ' end\n         || case when abs(valeur) >= 100 or unite in ('mV', 'dBm', 'ppm', 'ppb') then round(valeur)::text\n                 else to_char(valeur, 'FM9990.0') end\n         || coalesce(' ' || unite, '') as \"valeur\"\n  from seuils\n  union all\n  select 1000, '', 'Dernier relevé',\n         case when a < interval '1 hour' then 'il y a ' || extract(minute from a)::int || ' min'\n              when a < interval '2 days' then 'il y a ' || floor(extract(epoch from a) / 3600) || ' h'\n              else 'il y a ' || extract(day from a)::int || ' j' end\n  from (select now() - max(horodatage) as a from caravane_releves where appareil = '$carte') x\n  where a is not null)\nselect \"grandeur\", \"valeur\" from vignettes order by rang, cle"
+          "rawSql": "with derniers as (\n  select distinct on (grandeur) grandeur, libelle, unite, valeur, horodatage\n  from series\n  where appareil = '$carte' and grandeur in ($grandeur)\n  order by grandeur, horodatage desc),\npentes as (\n  select d.grandeur, count(*) as n,\n         regr_slope(s.valeur, extract(epoch from s.horodatage)) * 3600 as par_heure\n  from derniers d\n  join series s on s.appareil = '$carte' and s.grandeur = d.grandeur\n   and s.horodatage > d.horodatage - interval '1 hour'\n  group by 1),\nseuils as (\n  select d.*, p.n, p.par_heure,\n         case regexp_replace(d.grandeur, '_[0-9]+$', '')\n           when 'temp_c' then 0.3 when 'hum_pct' then 2 when 'press_hpa' then 0.5\n           when 'eco2_ppm' then 50 when 'tvoc_ppb' then 20 when 'vbat_mv' then 20\n           when 'bat12_mv' then 50 else greatest(abs(d.valeur) * 0.01, 0.01) end as seuil\n  from derniers d join pentes p using (grandeur)),\nvignettes as (\n  select coalesce((select ordre from grandeurs g\n                    where g.code = regexp_replace(grandeur, '_[0-9]+$', '')), 900) as rang,\n         grandeur as cle, libelle as \"grandeur\",\n         case when n < 2 or par_heure is null then ''\n              when par_heure >  3 * seuil then '⬆ '\n              when par_heure >      seuil then '⬈ '\n              when par_heure < -3 * seuil then '⬇ '\n              when par_heure <     -seuil then '⬊ '\n              else '➡ ' end\n         || case when abs(valeur) >= 100 or unite in ('mV', 'dBm', 'ppm', 'ppb') then round(valeur)::text\n                 else to_char(valeur, 'FM9990.0') end\n         || coalesce(' ' || unite, '') as \"valeur\"\n  from seuils\n  union all\n  select 1000, '', 'Dernier relevé',\n         case when a < interval '1 hour' then 'il y a ' || extract(minute from a)::int || ' min'\n              when a < interval '2 days' then 'il y a ' || floor(extract(epoch from a) / 3600) || ' h'\n              else 'il y a ' || extract(day from a)::int || ' j' end\n  from (select now() - max(horodatage) as a from releves where appareil = '$carte') x\n  where a is not null)\nselect \"grandeur\", \"valeur\" from vignettes order by rang, cle"
         }
       ],
       "fieldConfig": {
@@ -158,7 +148,7 @@
       "title": "${grandeur:text}",
       "datasource": {
         "type": "grafana-postgresql-datasource",
-        "uid": "${DS_SUPABASE}"
+        "uid": "domotique-pg"
       },
       "gridPos": {
         "x": 0,
@@ -170,13 +160,13 @@
         {
           "datasource": {
             "type": "grafana-postgresql-datasource",
-            "uid": "${DS_SUPABASE}"
+            "uid": "domotique-pg"
           },
           "refId": "A",
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "with plage as (select $__timeTo()::timestamptz - $__timeFrom()::timestamptz as d),\nresolution as (\n  select case when d <= interval '7 days' then 'brut'\n              when d <= interval '90 days' then 'heure' else 'jour' end as r,\n         case when d <= interval '7 days' then interval '1 hour'\n              when d <= interval '90 days' then interval '3 hours' else interval '2 days' end as trou\n  from plage),\npoints as (\n  select s.horodatage as time, s.nom as metric, s.valeur as \"Value\"\n  from caravane_series s, resolution\n  where resolution.r = 'brut'\n    and s.appareil in ($carte) and s.grandeur = '$grandeur' and $__timeFilter(s.horodatage)\n  union all\n  select a.debut, coalesce(k.nom, a.appareil) || m.suffixe,\n         case m.suffixe when '' then a.moyenne when ' · min' then a.mini else a.maxi end\n  from caravane_agregats a\n  left join caravane_cartes k using (appareil)\n  cross join resolution\n  cross join (values (''), (' · min'), (' · max')) m(suffixe)\n  where a.periode = resolution.r\n    and a.appareil in ($carte) and a.grandeur = '$grandeur' and $__timeFilter(a.debut)),\ntrous as (\n  select p.time + interval '1 second' as time, p.metric, null::double precision as value\n  from (select time, metric, lead(time) over (partition by metric order by time) as suivant from points) p,\n       resolution\n  where p.suivant - p.time > resolution.trou)\nselect * from points\nunion all\nselect * from trous\norder by 2, 1"
+          "rawSql": "with plage as (select $__timeTo()::timestamptz - $__timeFrom()::timestamptz as d),\nresolution as (\n  select case when d <= interval '7 days' then 'brut'\n              when d <= interval '90 days' then 'heure' else 'jour' end as r,\n         case when d <= interval '7 days' then interval '1 hour'\n              when d <= interval '90 days' then interval '3 hours' else interval '2 days' end as trou\n  from plage),\npoints as (\n  select s.horodatage as time, s.nom as metric, s.valeur as \"Value\"\n  from series s, resolution\n  where resolution.r = 'brut'\n    and s.appareil in ($carte) and s.grandeur = '$grandeur' and $__timeFilter(s.horodatage)\n  union all\n  select a.debut, coalesce(k.nom, a.appareil) || m.suffixe,\n         case m.suffixe when '' then a.moyenne when ' · min' then a.mini else a.maxi end\n  from agregats a\n  left join appareils k using (appareil)\n  cross join resolution\n  cross join (values (''), (' · min'), (' · max')) m(suffixe)\n  where a.periode = resolution.r\n    and a.appareil in ($carte) and a.grandeur = '$grandeur' and $__timeFilter(a.debut)),\ntrous as (\n  select p.time + interval '1 second' as time, p.metric, null::double precision as value\n  from (select time, metric, lead(time) over (partition by metric order by time) as suivant from points) p,\n       resolution\n  where p.suivant - p.time > resolution.trou)\nselect * from points\nunion all\nselect * from trous\norder by 2, 1"
         }
       ],
       "fieldConfig": {
@@ -252,7 +242,7 @@
       "title": "Alimentation",
       "datasource": {
         "type": "grafana-postgresql-datasource",
-        "uid": "${DS_SUPABASE}"
+        "uid": "domotique-pg"
       },
       "gridPos": {
         "x": 0,
@@ -264,13 +254,13 @@
         {
           "datasource": {
             "type": "grafana-postgresql-datasource",
-            "uid": "${DS_SUPABASE}"
+            "uid": "domotique-pg"
           },
           "refId": "A",
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "select r.horodatage as time, coalesce(k.nom, r.appareil) as metric,\n  case when r.secteur then 1 else 0 end as \"Value\"\nfrom caravane_releves r left join caravane_cartes k using (appareil)\nwhere r.appareil in ($carte) and r.secteur is not null and $__timeFilter(r.horodatage)\norder by 2, 1"
+          "rawSql": "select r.horodatage as time, coalesce(k.nom, r.appareil) as metric,\n  case when r.secteur then 1 else 0 end as \"Value\"\nfrom releves r left join appareils k using (appareil)\nwhere r.appareil in ($carte) and r.secteur is not null and $__timeFilter(r.horodatage)\norder by 2, 1"
         }
       ],
       "fieldConfig": {
@@ -324,7 +314,7 @@
       "title": "Derniers relevés",
       "datasource": {
         "type": "grafana-postgresql-datasource",
-        "uid": "${DS_SUPABASE}"
+        "uid": "domotique-pg"
       },
       "gridPos": {
         "x": 0,
@@ -336,13 +326,13 @@
         {
           "datasource": {
             "type": "grafana-postgresql-datasource",
-            "uid": "${DS_SUPABASE}"
+            "uid": "domotique-pg"
           },
           "refId": "A",
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "select r.horodatage as \"heure\", coalesce(k.nom, r.appareil) as \"carte\", r.releve_id as \"n°\", r.source,\n  case when r.secteur then 'secteur' else 'batterie' end as \"alim.\",\n  r.valeurs::text as \"valeurs\", r.recu_le as \"reçu le\"\nfrom caravane_releves r left join caravane_cartes k using (appareil)\nwhere r.appareil in ($carte) and $__timeFilter(r.horodatage)\norder by 1 desc\nlimit 200"
+          "rawSql": "select r.horodatage as \"heure\", coalesce(k.nom, r.appareil) as \"carte\", r.releve_id as \"n°\", r.source,\n  case when r.secteur then 'secteur' else 'batterie' end as \"alim.\",\n  r.valeurs::text as \"valeurs\", r.recu_le as \"reçu le\"\nfrom releves r left join appareils k using (appareil)\nwhere r.appareil in ($carte) and $__timeFilter(r.horodatage)\norder by 1 desc\nlimit 200"
         }
       ],
       "fieldConfig": {
@@ -363,7 +353,7 @@
       "title": "Configuration publiée (démarrages, changements, battement quotidien)",
       "datasource": {
         "type": "grafana-postgresql-datasource",
-        "uid": "${DS_SUPABASE}"
+        "uid": "domotique-pg"
       },
       "gridPos": {
         "x": 0,
@@ -375,13 +365,13 @@
         {
           "datasource": {
             "type": "grafana-postgresql-datasource",
-            "uid": "${DS_SUPABASE}"
+            "uid": "domotique-pg"
           },
           "refId": "A",
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "select k.recu_le as \"reçu le\", coalesce(nullif(k.config->>'nom', ''), k.appareil) as \"carte\",\n  k.evenement as \"événement\", k.config->>'cause' as \"cause\", k.config->>'firmware' as \"firmware\",\n  k.config->>'comm' as \"comm.\", (k.config->>'releve_s')::int / 60 as \"relevé (min)\",\n  round((k.config->'etat'->>'vbat_mv')::numeric / 1000, 2) as \"LiPo (V)\",\n  case (k.config->'etat'->>'secteur')::boolean when true then 'secteur' when false then 'batterie' end as \"alim.\",\n  (k.config->'etat'->>'wifi_rssi')::int as \"Wi-Fi (dBm)\",\n  (k.config->'etat'->>'temp_puce_c')::numeric as \"puce (°C)\",\n  (k.config->'etat'->>'lora_rssi')::numeric as \"LoRa (dBm)\", k.source as \"voie\",\n  (select string_agg(e.key || ' ×' || (e.value->>'pente') || ' ' || (e.value->>'decalage'), ', ' order by e.key)\n     from jsonb_each(k.config->'etalonnage') e\n    where (e.value->>'pente')::float <> 1 or (e.value->>'decalage')::float <> 0) as \"étalonnage (≠ défaut)\"\nfrom caravane_config k\nwhere k.appareil in ($carte) and $__timeFilter(k.recu_le)\norder by k.recu_le desc\nlimit 100"
+          "rawSql": "select k.recu_le as \"reçu le\", coalesce(nullif(k.config->>'nom', ''), k.appareil) as \"carte\",\n  k.evenement as \"événement\", k.config->>'cause' as \"cause\", k.config->>'firmware' as \"firmware\",\n  k.config->>'comm' as \"comm.\", (k.config->>'releve_s')::int / 60 as \"relevé (min)\",\n  round((k.config->'etat'->>'vbat_mv')::numeric / 1000, 2) as \"LiPo (V)\",\n  case (k.config->'etat'->>'secteur')::boolean when true then 'secteur' when false then 'batterie' end as \"alim.\",\n  (k.config->'etat'->>'wifi_rssi')::int as \"Wi-Fi (dBm)\",\n  (k.config->'etat'->>'temp_puce_c')::numeric as \"puce (°C)\",\n  (k.config->'etat'->>'lora_rssi')::numeric as \"LoRa (dBm)\", k.source as \"voie\",\n  (select string_agg(e.key || ' ×' || (e.value->>'pente') || ' ' || (e.value->>'decalage'), ', ' order by e.key)\n     from jsonb_each(k.config->'etalonnage') e\n    where (e.value->>'pente')::float <> 1 or (e.value->>'decalage')::float <> 0) as \"étalonnage (≠ défaut)\"\nfrom config k\nwhere k.appareil in ($carte) and $__timeFilter(k.recu_le)\norder by k.recu_le desc\nlimit 100"
         }
       ],
       "fieldConfig": {
@@ -405,14 +395,14 @@
         "iconColor": "purple",
         "datasource": {
           "type": "grafana-postgresql-datasource",
-          "uid": "${DS_SUPABASE}"
+          "uid": "domotique-pg"
         },
         "target": {
           "refId": "Anno",
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "select recu_le as time, coalesce(nullif(config->>'nom', ''), appareil) || ' : ' || evenement as text\nfrom caravane_config\nwhere appareil in ($carte) and evenement <> 'periodique' and $__timeFilter(recu_le)"
+          "rawSql": "select recu_le as time, coalesce(nullif(config->>'nom', ''), appareil) || ' : ' || evenement as text\nfrom config\nwhere appareil in ($carte) and evenement <> 'periodique' and $__timeFilter(recu_le)"
         }
       }
     ]

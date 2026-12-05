@@ -184,7 +184,7 @@ input[type=text]{font-family:var(--sans);font-weight:400}
         <div class="champ" style="grid-template-columns:1fr">
           <label for="nom">Nom de la carte</label>
           <input id="nom" type="text" maxlength="21" autocomplete="off" placeholder="Hello world">
-          <small>Affiché à l'écran à la place de « Hello world » et publié dans Supabase. 21 caractères au plus ; vide = inchangé.</small>
+          <small>Affiché à l'écran à la place de « Hello world » et publié dans la base. 21 caractères au plus ; vide = inchangé.</small>
           <button id="btnEffNom" type="button" disabled style="justify-self:start;flex:none">Effacer le nom</button>
         </div>
         <div class="champ">
@@ -241,7 +241,7 @@ input[type=text]{font-family:var(--sans);font-weight:400}
       <div><dt>DevEUI (LoRa)</dt><dd id="aEui" style="font-size:.85rem">--</dd></div>
       <div><dt>Relevés en mémoire</dt><dd id="aRel">--</dd></div>
       <div><dt>Wi-Fi</dt><dd id="aWifi">--</dd></div>
-      <div><dt>Dernier envoi Supabase</dt><dd id="aEnvoi">--</dd></div>
+      <div><dt>Dernier envoi serveur</dt><dd id="aEnvoi">--</dd></div>
       <div id="aLoraLigne"><dt>LoRa (TTN)</dt><dd id="aLora">--</dd></div>
     </dl>
     <div class="avis" id="avisRedem" hidden>Broches modifiées : elles seront prises en compte au prochain redémarrage.</div>
@@ -255,7 +255,7 @@ input[type=text]{font-family:var(--sans);font-weight:400}
         <option value="lora">LoRa</option>
         <option value="wifi_lora">Wi-Fi et LoRa</option>
       </select>
-      <small>Chaque relevé est gardé sur la carte (1000 au plus) jusqu'à sa publication. En Wi-Fi, la carte ne se met plus en veille, le capteur de qualité d'air reste chaud et tous les relevés non publiés partent vers Supabase. En LoRa (à venir, V3), seul le dernier relevé est envoyé.</small>
+      <small>Chaque relevé est gardé sur la carte (1000 au plus) jusqu'à sa publication. En Wi-Fi, la carte ne se met plus en veille, le capteur de qualité d'air reste chaud et tous les relevés non publiés partent vers le serveur. En LoRa (à venir, V3), seul le dernier relevé est envoyé.</small>
     </div>
 
     <p class="sous">Réseau Wi-Fi</p>
@@ -270,15 +270,15 @@ input[type=text]{font-family:var(--sans);font-weight:400}
       <input id="wifiMdp" type="password" autocomplete="new-password" placeholder="inchangé si vide">
     </div>
 
-    <p class="sous">Supabase</p>
+    <p class="sous">Serveur</p>
     <div class="pile">
-      <label for="sbUrl">Adresse du projet</label>
-      <input id="sbUrl" type="url" autocomplete="off" placeholder="https://xxxx.supabase.co">
+      <label for="sbUrl">Adresse du serveur</label>
+      <input id="sbUrl" type="url" autocomplete="off" placeholder="https://domotique.apidev.biz">
     </div>
     <div class="pile">
       <label for="sbCle">Clé API</label>
       <input id="sbCle" type="password" autocomplete="off" placeholder="inchangée si vide">
-      <small>Clé publique (anon / publishable) : la table n'autorise que l'insertion. Elle n'est jamais relue depuis la carte.</small>
+      <small>Clé de l'API des cartes (CARTES_API_KEY sur le VPS) : elle ne permet que d'ajouter des relevés. Elle n'est jamais relue depuis la carte.</small>
     </div>
     <div class="champ">
       <label for="sbTable">Table</label>
@@ -856,7 +856,7 @@ $("btnAdmin").addEventListener("click", () => {
   if (mdp) ordre.wifi_mdp = mdp;
   const url = $("sbUrl").value.trim(), cle = $("sbCle").value.trim(), table = $("sbTable").value.trim();
   if (url) {
-    if (!/^https:\/\/[^\s/]+/.test(url)) return note("noteAdmin", "L'adresse Supabase doit commencer par https://", "err");
+    if (!/^https:\/\/[^\s/]+/.test(url)) return note("noteAdmin", "L'adresse du serveur doit commencer par https://", "err");
     ordre.sb_url = url;
   }
   if (cle) ordre.sb_cle = cle;

@@ -1,41 +1,46 @@
 # Modèle de données
 
-## Supabase
+## Base PostgreSQL du VPS
 
-Une ligne par relevé dans `caravane_releves` ; les mesures sont dans un objet JSON `valeurs`,
+La base `domotique` tourne sur le VPS (dépôt infra, `~/infra/postgres/schema/`) ; elle est commune
+à tous les appareils (cartes caravane, four…). Elle a remplacé Supabase le 5 décembre 2026
+(historique repris ; anciens noms : `caravane_releves` → `releves`, `caravane_cartes` → `appareils`,
+et le préfixe `caravane_` retiré partout). Écriture par Node-RED, lecture par Grafana.
+
+Une ligne par relevé dans `releves` ; les mesures sont dans un objet JSON `valeurs`,
 ce qui permet d'ajouter un capteur ou d'avoir des cartes équipées différemment sans toucher à la base.
 
 | Colonne | Contenu |
 |---|---|
 | `appareil` | n° de série de la carte (MAC, 12 hexa) |
 | `releve_id` | n° de relevé propre à la carte ; (`appareil`, `releve_id`) est unique : un renvoi est refusé (409) |
-| `mesure_le` | heure du relevé sur la carte (null si inconnue) ; `recu_le` : arrivée dans Supabase |
+| `mesure_le` | heure du relevé sur la carte (null si inconnue) ; `recu_le` : arrivée dans la base |
 | `horodatage` | colonne de temps de la série, calculée par la base : `mesure_le`, à défaut `recu_le` ; indexée avec `appareil` |
-| `nom`, `carte`, `dev_eui` | anciennes lignes seulement ; désormais dans `caravane_config` |
-| `source` | `wifi` ou `lora` |
+| `nom`, `carte`, `dev_eui` | anciennes lignes seulement ; désormais dans `config` |
+| `source` | `wifi`, `lora` ou `api` (appareils interrogés par une API, comme le four) |
 | `secteur` | caravane branchée sur le 230 V |
 | `valeurs` | `{"temp_c":21.4,"hum_pct":55,"press_hpa":1013.2,"eco2_ppm":450,"tvoc_ppb":8,"vbat_mv":3950}` (clés présentes seulement si mesurées ; `temp_c_3` = même grandeur mesurée par le 3ᵉ capteur de la liste) |
 
-- `caravane_grandeurs` : catalogue des clés (libellé, unité, ordre d'affichage). Une clé absente du catalogue est quand même stockée et affichée (libellé = code).
-- `caravane_series` (vue) : format long `horodatage / appareil / nom / grandeur / libelle / unite / valeur`, pour Grafana. Pour une clé suffixée (`temp_c_3`), le libellé prend le nom du capteur lu dans la dernière configuration de la carte : « Température (frigo) ».
-- `caravane_cartes` (vue) : dernière configuration connue de chaque carte (nom, carte, firmware, config complète).
+- `grandeurs` : catalogue des clés (libellé, unité, ordre d'affichage). Une clé absente du catalogue est quand même stockée et affichée (libellé = code).
+- `series` (vue) : format long `horodatage / appareil / nom / grandeur / libelle / unite / valeur`, pour Grafana. Pour une clé suffixée (`temp_c_3`), le libellé prend le nom du capteur lu dans la dernière configuration de la carte : « Température (frigo) ».
+- `appareils` (vue) : dernière configuration connue de chaque appareil (nom, carte, firmware, config complète).
 
-### Séries temporelles : agrégats et conservation (`supabase/caravane_agregats.sql`)
+### Séries temporelles : agrégats et conservation (`postgres/schema/02_agregats.sql`)
 
-PostgreSQL standard (TimescaleDB n'existe plus sur Supabase en Postgres 17) :
+PostgreSQL 17 standard, avec l'extension `pg_cron` pour les tâches planifiées :
 
 - **Index** sur (`appareil`, `horodatage`) : toute requête par carte et plage de temps l'utilise.
-- **`caravane_agregats`** : par carte, grandeur et tranche (`heure`, ou `jour` = journée civile à Paris) : nombre de points, moyenne, minimum, maximum.
-- **`caravane_agreger(depuis)`** recalcule les tranches qui contiennent un relevé *reçu* depuis cette date : un relevé publié en retard (gardé en mémoire par la carte) corrige bien sa tranche passée. Tâche `pg_cron` toutes les 15 min sur les dernières 24 h.
-- **Conservation** : `caravane_purger(1 an)` supprime les relevés bruts de plus d'un an (tâche `pg_cron` mensuelle) ; les agrégats sont gardés indéfiniment (quelques Mo par an et par carte).
+- **`agregats`** : par carte, grandeur et tranche (`heure`, ou `jour` = journée civile à Paris) : nombre de points, moyenne, minimum, maximum.
+- **`agreger(depuis)`** recalcule les tranches qui contiennent un relevé *reçu* depuis cette date : un relevé publié en retard (gardé en mémoire par la carte) corrige bien sa tranche passée. Tâche `pg_cron` toutes les 15 min sur les dernières 24 h.
+- **Conservation** : `purger(1 an)` supprime les relevés bruts de plus d'un an (tâche `pg_cron` mensuelle) ; les agrégats sont gardés indéfiniment (quelques Mo par an et par carte).
 - **Grafana** choisit la résolution selon la plage affichée : relevés bruts jusqu'à 7 jours, moyennes horaires jusqu'à 90 jours, journalières au-delà (min et max en pointillés). Une interruption de transmission apparaît comme un trou dans la courbe (plus d'1 h sans relevé en vue brute, 3 h en horaire, 2 jours en journalier).
 
-Suivi des tâches planifiées : `select jobname, schedule, active from cron.job where jobname like 'caravane-%';`
+Suivi des tâches planifiées (`agregats`, `purge`) : `select jobname, schedule, active from cron.job;`
 
 ### Mesures et configuration séparées
 
 Les relevés ne portent que les mesures (corrigées par l'étalonnage) et leur contexte : n°, heure, secteur.
-La configuration part à part dans `caravane_config` (`appareil`, `recu_le`, `evenement`, `config` en JSON), selon le principe du « jumeau numérique » des plateformes IoT :
+La configuration part à part dans `config` (`appareil`, `recu_le`, `evenement`, `config` en JSON), selon le principe du « jumeau numérique » des plateformes IoT :
 
 | Événement | Quand |
 |---|---|
@@ -43,13 +48,13 @@ La configuration part à part dans `caravane_config` (`appareil`, `recu_le`, `ev
 | `changement` | dès qu'un réglage publié change (nom, périodes, mode, étalonnage, broches) |
 | `periodique` | toutes les 24 h sans changement : battement de cœur, prouve que la carte vit et resynchronise la base |
 
-Contenu : nom, carte, DevEUI, version du firmware, mode de communication, périodes, fuseau, étalonnage complet, capteurs détectés, broches. S'y ajoute un bloc `etat`, relevé au moment de l'envoi : tension LiPo de la carte (`vbat_mv`, V3), secteur ou batterie, signal Wi-Fi, température de la puce (`temp_puce_c`, V3 ; l'ESP32 de la V2 n'a plus ce capteur), durée de fonctionnement depuis le démarrage, relevés en attente. Ce bloc ne compte pas comme un changement de configuration : il suit simplement chaque envoi (démarrage, changement, battement quotidien). Jamais de secret (mot de passe Wi-Fi, clé Supabase). La marque « à publier » est gardée en flash : un changement fait hors connexion part à la prochaine connexion. L'historique permet de retrouver l'étalonnage en vigueur à toute date (et donc la valeur brute : (valeur − décalage) / pente). Dans Grafana, les démarrages et changements sont marqués sur les courbes.
+Contenu : nom, carte, DevEUI, version du firmware, mode de communication, périodes, fuseau, étalonnage complet, capteurs détectés, broches. S'y ajoute un bloc `etat`, relevé au moment de l'envoi : tension LiPo de la carte (`vbat_mv`, V3), secteur ou batterie, signal Wi-Fi, température de la puce (`temp_puce_c`, V3 ; l'ESP32 de la V2 n'a plus ce capteur), durée de fonctionnement depuis le démarrage, relevés en attente. Ce bloc ne compte pas comme un changement de configuration : il suit simplement chaque envoi (démarrage, changement, battement quotidien). Jamais de secret (mot de passe Wi-Fi, clé d'API). La marque « à publier » est gardée en flash : un changement fait hors connexion part à la prochaine connexion. L'historique permet de retrouver l'étalonnage en vigueur à toute date (et donc la valeur brute : (valeur − décalage) / pente). Dans Grafana, les démarrages et changements sont marqués sur les courbes.
 
 Grandeurs actuelles : `temp_c`, `hum_pct`, `press_hpa`, `eco2_ppm`, `tvoc_ppb`, `vbat_mv` ; prévues : `bat12_mv`, `bat12_ma` (batterie caravane).
 
 ## Trame LoRa (V3)
 
-Même destination, mais trame binaire compacte : temps d'antenne limité (1 % en Europe, environ 30 s par jour et par appareil sur TTN). Le décodeur TTN (`ttn/decodeur.js`) la transforme en `{"releve_id":…,"secteur":…,"valeurs":{…}}` ; le webhook TTN appelle la fonction Supabase `caravane_ttn` (`supabase/caravane_ttn.sql`), qui écrit dans `caravane_releves` avec `source = 'lora'`. L'identité de la carte vient du DevEUI (n° de série = DevEUI sans le `FFFE` central). La fonction ajoute aux valeurs la qualité radio de la meilleure passerelle : `lora_rssi` (dBm) et `lora_snr` (dB).
+Même destination, mais trame binaire compacte : temps d'antenne limité (1 % en Europe, environ 30 s par jour et par appareil sur TTN). Le décodeur TTN (`ttn/decodeur.js`) la transforme en `{"releve_id":…,"secteur":…,"valeurs":{…}}` ; Node-RED reçoit le message de TTN par MQTT et appelle la fonction SQL `ttn_uplink` (`postgres/schema/03_entrees.sql`), qui écrit dans `releves` avec `source = 'lora'`. L'identité de la carte vient du DevEUI (n° de série = DevEUI sans le `FFFE` central). La fonction ajoute aux valeurs la qualité radio de la meilleure passerelle : `lora_rssi` (dBm) et `lora_snr` (dB).
 
 Port 1, octets en petit-boutiste (produit par `trameReleve()`, `Lora.cpp`), format 2 (firmware 0.11) :
 
@@ -83,4 +88,4 @@ Quand la configuration est à publier (démarrage, changement, battement d'envir
 | 1 | drapeaux : bit 0 journal série |
 | 1 + n | longueur du nom puis nom (UTF-8, 21 octets au plus) |
 
-Trame complète : 51 octets au plus, la limite des débits les plus lents (SF10 à SF12). La fonction `caravane_ttn` range le relevé dans `caravane_releves` et la configuration dans `caravane_config` (source `lora`), avec un bloc `etat` : tension LiPo, température de la puce, secteur, RSSI et SNR LoRa. L'étalonnage n'est pas transmis par radio.
+Trame complète : 51 octets au plus, la limite des débits les plus lents (SF10 à SF12). La fonction `ttn_uplink` range le relevé dans `releves` et la configuration dans `config` (source `lora`), avec un bloc `etat` : tension LiPo, température de la puce, secteur, RSSI et SNR LoRa. L'étalonnage n'est pas transmis par radio.

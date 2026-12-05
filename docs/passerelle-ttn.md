@@ -2,10 +2,10 @@
 
 Objectif : la passerelle, à la maison, relaie vers TTN les trames radio de la carte de la caravane
 (environ 100 m). Rien n'est stocké sur la passerelle : elle transmet tout à TTN, qui décode puis
-renverra les relevés vers Supabase (webhook, étape suivante).
+publie les relevés en MQTT ; Node-RED, sur le VPS, les range dans la base PostgreSQL.
 
 ```
-Heltec V3 ──radio 868 MHz──> LPS8N ──Internet──> TTN (Europe 1) ──webhook──> Supabase ──> Grafana
+Heltec V3 ──radio 868 MHz──> LPS8N ──Internet──> TTN (Europe 1) ──MQTT──> Node-RED (VPS) ──> PostgreSQL ──> Grafana
 ```
 
 Durée : 30 à 45 min. Il faut un PC (ou le téléphone) et un compte TTN.
@@ -93,21 +93,19 @@ coller tout le contenu de `ttn/decodeur.js` > **Save changes**.
 Test possible sur la même page (« Test » : port 1, octets `01 70 11 01 00 00 3F D6 00 6F 0C 14 C2 01 08 00 95`) :
 on doit lire température 21,4 °C, humidité 55,5 %, pression 1013,2 hPa…
 
-## 8. Webhook vers Supabase
+## 8. Réception sur le VPS (MQTT → Node-RED → PostgreSQL)
 
-1. Dans Supabase, SQL Editor : lancer `supabase/caravane_ttn.sql` (une seule fois ; relançable).
-2. Dans TTN : **Integrations > Webhooks > + Add webhook > Custom webhook** :
+Plus de webhook : Node-RED, sur le VPS, s'abonne aux uplinks de l'application par MQTT et les range
+dans la base avec la fonction SQL `ttn_uplink()` (dépôt infra : `postgres/schema/03_entrees.sql`).
 
-| Champ | Valeur |
-|---|---|
-| Webhook ID | `supabase` |
-| Webhook format | JSON |
-| Base URL | `https://<ref-du-projet>.supabase.co/rest/v1/rpc` |
-| Additional headers | `apikey` = clé **publishable** ; `Authorization` = `Bearer ` + la même clé |
-| Enabled event types | cocher seulement **Uplink message**, chemin `/caravane_ttn` |
+1. Dans TTN : **Other integrations > MQTT** > **Generate new API key** (droit « Read application traffic »).
+   Noter le nom d'utilisateur (`apidev-envt-sensor@ttn`) et la clé (`NNSXS.…`, affichée une seule fois).
+2. Sur le VPS : mettre la clé dans `~/infra/.env` (`TTN_API_KEY=…`), puis `docker compose up -d nodered`.
+3. Contrôle : dans Node-RED (onglet « Relevés -> base »), le nœud « Uplinks TTN » affiche « connected » ;
+   le nœud « Paramètre » montre la dernière carte reçue et l'heure.
 
-3. **Add webhook**. À chaque trame, TTN appelle la fonction, qui range le relevé dans `caravane_releves` (source `lora`).
-   En cas d'échec, TTN l'indique sur la page du webhook (pastille rouge, message d'erreur).
+Chaque trame est rangée dans `releves` (source `lora`), avec la qualité radio (`lora_rssi`, `lora_snr`).
+Une trame reçue deux fois n'est enregistrée qu'une fois.
 
 ## 9. Carte V3
 
@@ -133,6 +131,6 @@ pas de nouvelle connexion à chaque réveil.
 | SYS bleu clignotant | Internet OK mais TTN non joint : adresse serveur, ports 1700, EUI identique dans TTN |
 | Pas de « join » dans Live data | AppKey ou DevEUI différents de TTN ; carte trop loin ; journal : `pas de réponse` |
 | « DevNonce already used » dans TTN | la carte a été réinitialisée : appareil TTN > Settings > Network layer > Advanced MAC settings > cocher « Resets join nonces » le temps d’une connexion |
-| Webhook en erreur | clé Supabase, chemin `/caravane_ttn`, script `caravane_ttn.sql` non lancé |
+| Relevés LoRa absents de la base | Node-RED : nœud « Uplinks TTN » déconnecté (clé `TTN_API_KEY`), journal `docker compose logs nodered` |
 | Passerelle « Disconnected » dans TTN | mauvais cluster (eu1), EUI mal saisi, pare-feu de la box bloquant l'UDP sortant 1700 |
 | Plus d'accès à l'interface | se reconnecter au Wi-Fi dragino-xxxxxx (10.130.1.1) ; en dernier recours, bouton de réinitialisation |

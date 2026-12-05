@@ -7,8 +7,8 @@
 //          donne une clé suffixée par son n° dans la liste (temp_c_3). Format 1 toujours lu.
 // Port 2 : relevé suivi de la configuration de la carte (envoyée au démarrage, à chaque changement
 //          et une fois par jour). Sortie : la même chose + config: { nom, firmware, ... }
-// Le webhook Supabase (fonction caravane_ttn) range « valeurs » dans caravane_releves et
-// « config » dans caravane_config.
+// Node-RED (VPS, MQTT) passe le message à la fonction SQL ttn_uplink(), qui range « valeurs » dans releves et
+// « config » dans config.
 
 function decodeUplink(input) {
   var o = input.bytes, i = 0, avert = [];

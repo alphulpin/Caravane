@@ -17,7 +17,7 @@ Un champ absent, vide (`""`) ou nul (`0`) ne modifie rien. Les durées et l'heur
 
 | Clé | Type | Rôle | Défaut codé en dur | Bornes |
 |---|---|---|---|---|
-| `nom` | texte | nom de la carte, conservé en flash ; affiché à la place de « Hello world » et publié dans Supabase | aucun (écran : `Hello world`) | 21 caractères |
+| `nom` | texte | nom de la carte, conservé en flash ; affiché à la place de « Hello world » et publié dans la base | aucun (écran : `Hello world`) | 21 caractères |
 | `heure` | nombre | heure du téléphone, epoch UTC en s ou en ms (`Date.now()`) | non réglée → `n/d` | — |
 | `tz_min` | nombre | décalage local en minutes (`-new Date().getTimezoneOffset()`) | 60 | −720 à 840 |
 | `inactivite_s` | nombre | inactivité avant veille profonde (ou avant extinction de l'écran si la carte reste éveillée) | 300 | 30 à 3600 |
@@ -27,7 +27,7 @@ Un champ absent, vide (`""`) ou nul (`0`) ne modifie rien. Les durées et l'heur
 | `journal` | booléen | messages de suivi sur le port série (moniteur de l'IDE) ; conservé par `defaut` | true | |
 | `etalonnage` | objet | par grandeur `{"pente":p,"decalage":d}` : valeur = p × brute + d ; seules les grandeurs et clés envoyées changent ; conservé par `defaut` | pente 1, décalage 0 | pente 0,5 à 2 ; décalage ±10 °C, ±20 %, ±50 hPa, ±500 ppm/ppb/mV |
 | `releve_s` | nombre | période des relevés quand la carte reste éveillée (secteur ou Wi-Fi) ; sur batterie, un relevé à chaque réveil | 900 | 60 à 86400 |
-| `defaut` | booléen | `true` = temporisations d'origine (nom, Wi-Fi, Supabase et broches conservés) | — | — |
+| `defaut` | booléen | `true` = temporisations d'origine (nom, Wi-Fi, serveur et broches conservés) | — | — |
 
 ## Administration (téléphone → carte)
 
@@ -36,8 +36,8 @@ Un champ absent, vide (`""`) ou nul (`0`) ne modifie rien. Les durées et l'heur
 | `comm` | texte | `aucun`, `wifi`, `lora`, `wifi_lora` (LoRa refusé sur V2) | `aucun` |
 | `wifi_ssid` | texte | nom du réseau Wi-Fi | — |
 | `wifi_mdp` | texte | mot de passe Wi-Fi (jamais renvoyé) | — |
-| `sb_url` | texte | `https://<projet>.supabase.co` | — |
-| `sb_cle` | texte | clé API publique Supabase (jamais renvoyée) | — |
+| `sb_url` | texte | adresse du serveur : `https://domotique.apidev.biz` (nom d'origine : Supabase) | — |
+| `sb_cle` | texte | clé d'API du serveur (`CARTES_API_KEY`, jamais renvoyée) | — |
 | `sb_table` | texte | table de destination | `caravane_releves` |
 | `broches` | objet | `{"sda":41,"scl":42,"secteur":7}` ; **une clé absente = inchangée, `-1` = défaut de la carte** (0 est une broche valide). Pris en compte au redémarrage. | selon la carte |
 | `cmd` | texte | `scan_wifi` (recherche des réseaux), `releve` (relevé immédiat, publié dans la foulée en Wi-Fi), `effacer_nom` (retour à « Hello world »), `effacer_releves` (vide le journal), `redemarrer` | — |
@@ -45,7 +45,7 @@ Un champ absent, vide (`""`) ou nul (`0`) ne modifie rien. Les durées et l'heur
 Exemples :
 - `{"comm":"wifi","wifi_ssid":"Maison","wifi_mdp":"…"}`
 - `{"nom":"Caravane Bob"}`
-- `{"sb_url":"https://xxxx.supabase.co","sb_cle":"…","releve_s":900}`
+- `{"sb_url":"https://domotique.apidev.biz","sb_cle":"…","releve_s":900}`
 - `{"broches":{"secteur":13},"cmd":"redemarrer"}`
 
 Réponse à `scan_wifi` (ligne séparée, avant l'état) : `{"wifi_reseaux":[{"ssid":"Maison","rssi":-52,"ouvert":false},…]}` — 15 réseaux au plus, du plus fort au plus faible.
@@ -62,7 +62,7 @@ Réponse à `scan_wifi` (ligne séparée, avant l'état) : `{"wifi_reseaux":[{"s
 | `eco2_ppm`, `tvoc_ppb` | nombre | CCS811 — seulement quand le capteur est chaud (secteur ou mode Wi-Fi) |
 | `carte` | texte | `V2` ou `V3` (fixé à la compilation) |
 | `lora_dispo` | booléen | la carte gère LoRa |
-| `id_carte` | texte | n° de série : adresse MAC d'usine, 12 chiffres hexadécimaux (colonne `appareil` dans Supabase) |
+| `id_carte` | texte | n° de série : adresse MAC d'usine, 12 chiffres hexadécimaux (colonne `appareil` dans la base) |
 | `dev_eui` | texte | identifiant LoRaWAN, V3 seulement : l'adresse MAC avec `FFFE` au milieu |
 | `comm`, `wifi_ssid`, `sb_url`, `sb_table` | | réglages d'administration en cours |
 | `releves` | objet | `{"nombre":37,"a_publier":5,"capacite":1000}` : journal des relevés en flash |
@@ -77,12 +77,12 @@ Une mesure absente (capteur non détecté) n'apparaît pas. Envoyer `{}` renvoie
 ## Relevés et publication
 - Chaque relevé est enregistré en flash (fichier LittleFS `/releves.bin`, 24 octets par relevé, 1000 au plus ; au-delà, le plus ancien est remplacé) avec une marque « publié ».
 - Moments des relevés : à chaque démarrage, à chaque réveil de la minuterie (la carte se rendort aussitôt, sans écran ni Bluetooth), puis toutes les `releve_s` secondes tant qu'elle reste éveillée, et sur `cmd:"releve"`.
-- **Wi-Fi** : tous les relevés non publiés partent vers Supabase, du plus ancien au plus récent, par lots de 20. Un lot refusé pour doublon (409) est renvoyé ligne par ligne ; un relevé déjà présent compte comme publié.
+- **Wi-Fi** : tous les relevés non publiés partent vers le serveur, du plus ancien au plus récent, par lots de 20. Un lot refusé pour doublon (409) est renvoyé ligne par ligne ; un relevé déjà présent compte comme publié.
 - **LoRa** (à venir) : seul le dernier relevé est envoyé et marqué publié ; les plus anciens attendent le Wi-Fi.
-- Chaque relevé porte un numéro propre à la carte (`releve_id`, conservé en flash, jamais réutilisé) : Supabase refuse d'enregistrer deux fois le même couple (appareil, releve_id).
+- Chaque relevé porte un numéro propre à la carte (`releve_id`, conservé en flash, jamais réutilisé) : la base refuse d'enregistrer deux fois le même couple (appareil, releve_id).
 
 ## Sécurité
-Le Bluetooth n'est pas appairé : toute personne à portée peut se connecter et modifier les réglages. Le mot de passe Wi-Fi et la clé Supabase transitent en clair sur le lien BLE (mais ne sont jamais relus). Utiliser une clé Supabase publique limitée à l'insertion (voir `supabase/caravane_releves.sql`).
+Le Bluetooth n'est pas appairé : toute personne à portée peut se connecter et modifier les réglages. Le mot de passe Wi-Fi et la clé du serveur transitent en clair sur le lien BLE (mais ne sont jamais relus). La clé du serveur ne permet que d'ajouter des relevés et des configurations (contrôlés par la base), jamais de les lire.
 
 ## Étalonnage
 

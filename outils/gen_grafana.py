@@ -1,8 +1,10 @@
-# Génère grafana/caravane-releves.json (tableau de bord importable) à partir des vues
-# caravane_series / caravane_releves / caravane_cartes. Lancer : python3 outils/gen_grafana.py
+# Génère grafana/caravane-releves.json à partir des vues series / releves / appareils de la base
+# PostgreSQL du VPS (~/infra/postgres/schema). Lancer : python3 outils/gen_grafana.py
+# Le tableau de bord est chargé automatiquement par le Grafana du VPS (provisioning) :
+# source de données « Domotique », uid fixe domotique-pg.
 import json, os
 ICI = os.path.dirname(os.path.abspath(__file__))
-DS = {"type": "grafana-postgresql-datasource", "uid": "${DS_SUPABASE}"}
+DS = {"type": "grafana-postgresql-datasource", "uid": "domotique-pg"}
 
 def cible(sql, fmt="time_series", ref="A"):
     return {"datasource": DS, "refId": ref, "editorMode": "code", "format": fmt, "rawQuery": True, "rawSql": sql}
@@ -38,7 +40,7 @@ alim = {"mappings": [{"type": "value", "options": {"0": {"text": "Batterie", "co
                                                    "1": {"text": "Secteur", "color": "green"}}}]}
 T = "r.horodatage"
 CARTE = "coalesce(k.nom, r.appareil)"
-JOIN = "caravane_releves r left join caravane_cartes k using (appareil)"
+JOIN = "releves r left join appareils k using (appareil)"
 
 panels = [
   # Une rangée de vignettes par carte (panneau répété) : libellé court, et en valeur la flèche de
@@ -48,14 +50,14 @@ panels = [
   panneau("stat", "${carte:text}", 0, 0, 24, 4,
           [cible("with derniers as (\n"
                  "  select distinct on (grandeur) grandeur, libelle, unite, valeur, horodatage\n"
-                 "  from caravane_series\n"
+                 "  from series\n"
                  "  where appareil = '$carte' and grandeur in ($grandeur)\n"
                  "  order by grandeur, horodatage desc),\n"
                  "pentes as (\n"
                  "  select d.grandeur, count(*) as n,\n"
                  "         regr_slope(s.valeur, extract(epoch from s.horodatage)) * 3600 as par_heure\n"
                  "  from derniers d\n"
-                 "  join caravane_series s on s.appareil = '$carte' and s.grandeur = d.grandeur\n"
+                 "  join series s on s.appareil = '$carte' and s.grandeur = d.grandeur\n"
                  "   and s.horodatage > d.horodatage - interval '1 hour'\n"
                  "  group by 1),\n"
                  "seuils as (\n"
@@ -66,7 +68,7 @@ panels = [
                  "           when 'bat12_mv' then 50 else greatest(abs(d.valeur) * 0.01, 0.01) end as seuil\n"
                  "  from derniers d join pentes p using (grandeur)),\n"
                  "vignettes as (\n"
-                 "  select coalesce((select ordre from caravane_grandeurs g\n"
+                 "  select coalesce((select ordre from grandeurs g\n"
                  "                    where g.code = regexp_replace(grandeur, '_[0-9]+$', '')), 900) as rang,\n"
                  "         grandeur as cle, libelle as \"grandeur\",\n"
                  "         case when n < 2 or par_heure is null then ''\n"
@@ -84,7 +86,7 @@ panels = [
                  "         case when a < interval '1 hour' then 'il y a ' || extract(minute from a)::int || ' min'\n"
                  "              when a < interval '2 days' then 'il y a ' || floor(extract(epoch from a) / 3600) || ' h'\n"
                  "              else 'il y a ' || extract(day from a)::int || ' j' end\n"
-                 "  from (select now() - max(horodatage) as a from caravane_releves where appareil = '$carte') x\n"
+                 "  from (select now() - max(horodatage) as a from releves where appareil = '$carte') x\n"
                  "  where a is not null)\n"
                  "select \"grandeur\", \"valeur\" from vignettes order by rang, cle", "table")],
           {"color": {"mode": "fixed", "fixedColor": "blue"}},
@@ -110,14 +112,14 @@ panels = [
                  "  from plage),\n"
                  "points as (\n"
                  "  select s.horodatage as time, s.nom as metric, s.valeur as \"Value\"\n"
-                 "  from caravane_series s, resolution\n"
+                 "  from series s, resolution\n"
                  "  where resolution.r = 'brut'\n"
                  "    and s.appareil in ($carte) and s.grandeur = '$grandeur' and $__timeFilter(s.horodatage)\n"
                  "  union all\n"
                  "  select a.debut, coalesce(k.nom, a.appareil) || m.suffixe,\n"
                  "         case m.suffixe when '' then a.moyenne when ' · min' then a.mini else a.maxi end\n"
-                 "  from caravane_agregats a\n"
-                 "  left join caravane_cartes k using (appareil)\n"
+                 "  from agregats a\n"
+                 "  left join appareils k using (appareil)\n"
                  "  cross join resolution\n"
                  "  cross join (values (''), (' · min'), (' · max')) m(suffixe)\n"
                  "  where a.periode = resolution.r\n"
@@ -162,21 +164,23 @@ panels = [
                  "  (select string_agg(e.key || ' ×' || (e.value->>'pente') || ' ' || (e.value->>'decalage'), ', ' order by e.key)\n"
                  "     from jsonb_each(k.config->'etalonnage') e\n"
                  "    where (e.value->>'pente')::float <> 1 or (e.value->>'decalage')::float <> 0) as \"étalonnage (≠ défaut)\"\n"
-                 "from caravane_config k\nwhere k.appareil in ($carte) and $__timeFilter(k.recu_le)\n"
+                 "from config k\nwhere k.appareil in ($carte) and $__timeFilter(k.recu_le)\n"
                  "order by k.recu_le desc\nlimit 100", "table")],
           None, {"showHeader": True, "cellHeight": "sm", "footer": {"show": False}}),
 ]
 
 ANNOT = ("select recu_le as time, coalesce(nullif(config->>'nom', ''), appareil) || ' : ' || evenement as text\n"
-         "from caravane_config\nwhere appareil in ($carte) and evenement <> 'periodique' and $__timeFilter(recu_le)")
-var_carte = "select coalesce(nom, appareil) as __text, appareil as __value from caravane_cartes order by 1"
+         "from config\nwhere appareil in ($carte) and evenement <> 'periodique' and $__timeFilter(recu_le)")
+# Cartes caravane seulement (n° de série = MAC, 12 hexa) : la base contient aussi d'autres appareils
+var_carte = ("select coalesce(nom, appareil) as __text, appareil as __value from appareils\n"
+             "where appareil ~ '^[0-9A-F]{12}$' order by 1")
 # Grandeurs vues récemment pour les cartes choisies (y compris celles d'un 2e capteur,
 # « Température (frigo) »), dans l'ordre du catalogue
 var_grandeur = ("select __text, __value from (\n"
                 "  select distinct on (s.grandeur) s.libelle || coalesce(' (' || s.unite || ')', '') as __text,\n"
                 "         s.grandeur as __value, coalesce(g.ordre, 999) as ordre\n"
-                "  from caravane_series s\n"
-                "  left join caravane_grandeurs g on g.code = regexp_replace(s.grandeur, '_[0-9]+$', '')\n"
+                "  from series s\n"
+                "  left join grandeurs g on g.code = regexp_replace(s.grandeur, '_[0-9]+$', '')\n"
                 "  where s.appareil in ($carte) and s.horodatage > now() - interval '90 days'\n"
                 "  order by s.grandeur, s.horodatage desc) x\n"
                 "order by ordre, __value")
@@ -186,8 +190,6 @@ def variable(nom, libelle, sql):
             "current": {"selected": True, "text": ["All"], "value": ["$__all"]}, "sort": 0}
 
 tableau = {
-  "__inputs": [{"name": "DS_SUPABASE", "label": "Supabase (PostgreSQL)", "description": "Base Supabase du projet caravane",
-                "type": "datasource", "pluginId": "grafana-postgresql-datasource", "pluginName": "PostgreSQL"}],
   "__requires": [{"type": "datasource", "id": "grafana-postgresql-datasource", "name": "PostgreSQL", "version": "1.0.0"},
                  {"type": "grafana", "id": "grafana", "name": "Grafana", "version": "11.0.0"}],
   "title": "Caravane — relevés", "uid": "caravane-releves",
