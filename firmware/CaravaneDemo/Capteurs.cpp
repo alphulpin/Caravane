@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Capteurs.cpp — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Capteurs.cpp — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -14,14 +14,15 @@ uint8_t grandeursDuType(uint8_t type) {
     case CAP_BME280:  return (1 << G_TEMP) | (1 << G_HUM) | (1 << G_PRESS);
     case CAP_BMP280:  return (1 << G_TEMP) | (1 << G_PRESS);
     case CAP_SI7021:
-    case CAP_HDC1080: return (1 << G_TEMP) | (1 << G_HUM);
+    case CAP_HDC1080:
+    case CAP_AHT20:   return (1 << G_TEMP) | (1 << G_HUM);
     case CAP_CCS811:  return (1 << G_ECO2) | (1 << G_TVOC);
     case CAP_PONT:    return (1 << G_BAT12);
     default:          return 0;
   }
 }
 
-static const char* NOMS_TYPES[CAP_TYPES] = { "aucun", "bme280", "bmp280", "si7021", "hdc1080", "ccs811", "pont" };
+static const char* NOMS_TYPES[CAP_TYPES] = { "aucun", "bme280", "bmp280", "si7021", "hdc1080", "ccs811", "pont", "aht20" };
 
 const char* nomType(uint8_t type) { return type < CAP_TYPES ? NOMS_TYPES[type] : "aucun"; }
 
@@ -29,6 +30,7 @@ int typeDepuisNom(const char* nom) {
   if (!nom) return -1;
   for (uint8_t t = 1; t < CAP_TYPES; t++) if (strcasecmp(nom, NOMS_TYPES[t]) == 0) return t;
   if (strcasecmp(nom, "htu21d") == 0) return CAP_SI7021;
+  if (strcasecmp(nom, "aht10") == 0) return CAP_AHT20;
   return -1;
 }
 
@@ -125,7 +127,7 @@ void Capteurs::creerListe(const Etalonnage* etalAncien) {
   JsonArray trouves = doc.to<JsonArray>();
   detecter(trouves);
   // Ordre de préférence : capteurs température/humidité d'abord
-  const uint8_t ordre[] = { CAP_BME280, CAP_SI7021, CAP_HDC1080, CAP_BMP280, CAP_CCS811 };
+  const uint8_t ordre[] = { CAP_BME280, CAP_SI7021, CAP_HDC1080, CAP_AHT20, CAP_BMP280, CAP_CCS811 };
   uint8_t couvertes = 0;
   _n = 0;
   for (uint8_t type : ordre) {
@@ -203,6 +205,42 @@ void Capteurs::detecter(JsonArray sortie) {
     uint8_t hw;
     if (lireRegs(adr, 0x20, &hw, 1) && hw == 0x81) ajouter(CAP_CCS811, adr);
   }
+  if (repond(0x38)) ajouter(CAP_AHT20, 0x38);    // AHT20/AHT10 : seul capteur courant à cette adresse
+}
+
+// ---------- AHT20 / AHT10 ----------
+// Pas de registre : octet d'état puis commandes. État bit 3 = étalonné, bit 7 = mesure en cours.
+
+bool Capteurs::initAht(uint8_t adr) {
+  delay(40);                                      // démarrage après mise sous tension
+  if (_bus->requestFrom(adr, (uint8_t)1) != 1) return false;
+  uint8_t etat = _bus->read();
+  if (!(etat & 0x08)) {                           // pas étalonné : commande d'initialisation
+    _bus->beginTransmission(adr);
+    _bus->write(0xBE); _bus->write(0x08); _bus->write(0x00);
+    if (_bus->endTransmission() != 0) return false;
+    delay(10);
+  }
+  return true;
+}
+
+bool Capteurs::lireAht(uint8_t adr, float& t, float& h) {
+  _bus->beginTransmission(adr);
+  _bus->write(0xAC); _bus->write(0x33); _bus->write(0x00);   // déclenche une mesure
+  if (_bus->endTransmission() != 0) return false;
+  uint8_t b[6];
+  for (uint8_t essai = 0; essai < 3; essai++) {
+    delay(essai ? 20 : 80);
+    if (_bus->requestFrom(adr, (uint8_t)6) != 6) return false;
+    for (uint8_t k = 0; k < 6; k++) b[k] = _bus->read();
+    if (!(b[0] & 0x80)) break;                    // mesure terminée
+    if (essai == 2) return false;
+  }
+  uint32_t rh = ((uint32_t)b[1] << 12) | ((uint32_t)b[2] << 4) | (b[3] >> 4);
+  uint32_t rt = (((uint32_t)b[3] & 0x0F) << 16) | ((uint32_t)b[4] << 8) | b[5];
+  h = rh * 100.0f / 1048576.0f;
+  t = rt * 200.0f / 1048576.0f - 50.0f;
+  return true;
 }
 
 // ---------- Initialisation et lecture par type ----------
@@ -225,6 +263,7 @@ bool Capteurs::initialiser(uint8_t i) {
       uint8_t hw;
       return lireRegs(d.adresse, 0x20, &hw, 1) && hw == 0x81;
     }
+    case CAP_AHT20: return initAht(d.adresse);
     case CAP_PONT:
       if (digitalPinToAnalogChannel(d.adresse) < 0) {
         journalf("Capteurs : broche %u sans entrée analogique (%s)\n", d.adresse, d.nom);
@@ -361,6 +400,12 @@ void Capteurs::lireCapteur(uint8_t i) {
     case CAP_SI7021: {
       float t, h;
       if (lireTH(d.adresse, d.type, t, h)) { _etat[i].brut[G_TEMP] = t; _etat[i].brut[G_HUM] = h; }
+      else journalf("Capteurs : lecture impossible (%s)\n", d.nom);
+      break;
+    }
+    case CAP_AHT20: {
+      float t, h;
+      if (lireAht(d.adresse, t, h)) { _etat[i].brut[G_TEMP] = t; _etat[i].brut[G_HUM] = constrain(h, 0.0f, 100.0f); }
       else journalf("Capteurs : lecture impossible (%s)\n", d.nom);
       break;
     }

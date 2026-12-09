@@ -1,11 +1,54 @@
 // ==== Caravane =======================================================================
-// Ecran.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-17
+// Ecran.h — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
-// Ecran — OLED 128x64 intégré aux Heltec V2 et V3 (SSD1306, I2C), via la bibliothèque U8g2.
+// Ecran — affichage de la carte.
+//   - Heltec V2 et V3 : OLED 128x64 intégré (SSD1306, I2C), via la bibliothèque U8g2.
+//   - Tour (NM-EPD-420) : e-paper 4,2" 400x300 noir et blanc (GYE042A87), via GxEPD2 et
+//     U8g2_for_Adafruit_GFX. L'image reste affichée sans alimentation ; elle est redessinée
+//     chaque minute (rafraîchissement partiel), et entièrement à chaque heure pile.
+// Dans les deux cas, l'écran commande aussi l'alimentation des capteurs (Ve / Vext, ou l'AHT20).
 #pragma once
 #include <Arduino.h>
+#include "Config.h"
+
+#if CARTE_TOUR
+
+// Ce que la tour affiche (préparé par le programme principal, voir CaravaneDemo.ino)
+constexpr uint8_t VUE_POINTS = 96;               // 24 h à raison d'un point par 15 min
+constexpr int16_t VUE_VIDE = INT16_MIN;          // pas de mesure pour ce créneau
+
+struct VueTour {
+  String titre;                                  // nom de la carte, ou « TOUR DE CONTRÔLE »
+  String etat;                                   // bandeau, à droite : liaisons et LiPo
+  bool heureValide = false;
+  time_t heureLocale = 0;                        // epoch décalé du fuseau de la carte
+  String origineHeure;                           // « heure : téléphone », « heure : Internet »…
+  float temp = NAN, hum = NAN;                   // mesure actuelle, étalonnée
+  int16_t histT[VUE_POINTS];                     // dixièmes de °C, du plus ancien au plus récent
+  int16_t histH[VUE_POINTS];                     // dixièmes de %
+  VueTour() { for (uint8_t i = 0; i < VUE_POINTS; i++) histT[i] = histH[i] = VUE_VIDE; }
+};
+
+class Ecran {
+public:
+  void demarrer(bool busPartage);  // alimente l'AHT20 et prépare l'e-paper
+  void eteindre();                 // coupe l'AHT20 et les périphériques avant la veille profonde
+  void sommeil(bool actif) { _endormi = actif; }   // l'e-paper garde son image : rien à éteindre
+  bool endormi() const { return _endormi; }
+  // Interface des écrans OLED : sans effet sur l'e-paper (trop lent pour être redessiné chaque seconde)
+  void afficher(const String&, const String&, const String&, const String&, const String&) {}
+  // Dessine la vue ; complet = rafraîchissement complet (efface les traces), sinon partiel
+  void afficherTour(const VueTour& v, bool complet);
+
+private:
+  bool _endormi = false;
+  bool _demarre = false;
+};
+
+#else
+
 #include <U8g2lib.h>
 
 class Ecran {
@@ -24,3 +67,5 @@ private:
   bool _endormi = false;
   bool _demarre = false;
 };
+
+#endif

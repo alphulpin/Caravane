@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Capteurs.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Capteurs.h — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -16,6 +16,7 @@
 //   Si7021 / HTU21D (0x40) : température, humidité
 //   HDC1080 (0x40) : température, humidité
 //   CCS811  (0x5A/0x5B) : qualité d'air (eCO2, COV) — chauffé seulement sur secteur ou en Wi-Fi
+//   AHT20 / AHT10 (0x38) : température, humidité (intégré à la tour NM-EPD-420)
 //   Pont diviseur sur une entrée analogique : tension (bat12_mv), pente = rapport du pont
 //
 // Nom des valeurs publiées : le premier capteur de la liste qui mesure une grandeur publie sous
@@ -31,12 +32,13 @@ constexpr uint8_t CAPTEURS_MAX = 8;
 constexpr uint8_t CAPTEUR_NOM_MAX = 12;           // octets (UTF-8), sans le zéro final
 
 enum TypeCapteur : uint8_t {
-  CAP_AUCUN = 0, CAP_BME280, CAP_BMP280, CAP_SI7021, CAP_HDC1080, CAP_CCS811, CAP_PONT, CAP_TYPES
+  // Nouveaux types toujours ajoutés à la fin : le n° est gardé en flash dans la liste
+  CAP_AUCUN = 0, CAP_BME280, CAP_BMP280, CAP_SI7021, CAP_HDC1080, CAP_CCS811, CAP_PONT, CAP_AHT20, CAP_TYPES
 };
 
 // Grandeurs que chaque type sait mesurer (masque de bits sur Grandeur)
 uint8_t grandeursDuType(uint8_t type);
-const char* nomType(uint8_t type);                // "bme280", "bmp280", "si7021", "hdc1080", "ccs811", "pont"
+const char* nomType(uint8_t type);                // "bme280", "bmp280", "si7021", "hdc1080", "ccs811", "pont", "aht20"
 int typeDepuisNom(const char* nom);
 
 struct __attribute__((packed)) DefCapteur {
@@ -102,6 +104,8 @@ private:
   bool initBmx(uint8_t i);
   void lireBmx(uint8_t i);
   bool lireTH(uint8_t adr, uint8_t type, float& t, float& h);
+  bool initAht(uint8_t adr);
+  bool lireAht(uint8_t adr, float& t, float& h);
   void lireCcs(uint8_t i);
   int8_t identifier0x40();                        // CAP_HDC1080, CAP_SI7021 ou -1
   void creerListe(const Etalonnage* etalAncien);

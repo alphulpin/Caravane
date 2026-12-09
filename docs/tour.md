@@ -2,7 +2,9 @@
 
 Écran e-paper 4,2" posé dans la caravane : heure, date, température et humidité intérieures, historique 24 h. Plus tard : affichage des autres cartes reçues en LoRa direct.
 
-Croquis : `firmware/TourBeta/TourBeta.ino` (version bêta 0.1).
+Firmware : **`firmware/CaravaneDemo`** (depuis la version 0.12.0), comme les Heltec. La tour en est un troisième profil de carte (`carte` = `TOUR`), choisi automatiquement à la compilation avec la carte « ESP32S3 Dev Module ». Elle se règle donc depuis le même client web Bluetooth (Wi-Fi, LoRa, nom, périodes, heure, étalonnage) et ses relevés suivent le même chemin (journal en flash, LoRa → TTN → Node-RED, ou Wi-Fi).
+
+L'ancien croquis autonome `firmware/TourBeta/TourBeta.ino` (bêta 0.1, sans Bluetooth ni LoRa) reste en dépôt pour mémoire ; il n'est plus maintenu.
 Maquettes de l'écran (taille réelle 400 × 300, noir et blanc) : canevas « Tour de contrôle caravane – écran e-paper 400×300 » sur claude.ai, planche « Bêta – heure, intérieur, historique ».
 
 ## Carte
@@ -26,16 +28,26 @@ RockBase NM-EPD-420-BW : ESP32-S3R8 (16 Mo flash, PSRAM octale), e-paper GYE042A
 ## Compilation
 
 - IDE Arduino 2.x, paquet esp32 d'Espressif 3.x.
-- Outils : carte **ESP32S3 Dev Module**, Flash Size **16MB**, partition 16 Mo, PSRAM **OPI PSRAM**, USB CDC On Boot **Enabled**.
-- Bibliothèques : **GxEPD2** (Jean-Marc Zingg), **U8g2_for_Adafruit_GFX** (olikraus), **Adafruit AHTX0** (+ dépendances Adafruit GFX, BusIO, Unified Sensor).
-- Copier `secrets.h.exemple` en `secrets.h` (ignoré par git) et renseigner le Wi-Fi pour la mise à l'heure NTP, ou laisser vide (heure de compilation).
+- Ouvrir `firmware/CaravaneDemo/CaravaneDemo.ino`.
+- Outils : carte **ESP32S3 Dev Module**, Flash Size **16MB**, PSRAM **OPI PSRAM**, USB CDC On Boot **Enabled**, Partition Scheme **8M with spiffs (3MB APP/1.5MB SPIFFS)** — le journal des relevés a besoin de la partition « spiffs » ; le schéma « 16M Flash (3MB APP/9.9MB FATFS) » utilisé par la bêta ne convient pas.
+- Bibliothèques : celles de CaravaneDemo (**U8g2**, **ArduinoJson** v7, **RadioLib** 7.8.1) plus **GxEPD2** (Jean-Marc Zingg) et **U8g2_for_Adafruit_GFX** (olikraus). L'AHT20 est lu directement, sans bibliothèque.
+- Rien à mettre dans le code : Wi-Fi, clés LoRa et heure se règlent par Bluetooth.
 
-## Fonctionnement (bêta 0.1)
+## Mise en service
 
-- Réveil chaque minute, mesure, rafraîchissement partiel, veille profonde.
-- Rafraîchissement complet au démarrage, à chaque heure pile et sur appui de BOOT.
-- Historique : un point toutes les 15 min, 96 points (24 h), en mémoire RTC (perdu si la batterie est débranchée).
-- Heure : NTP au démarrage puis une tentative par jour ; à défaut, heure de compilation.
+1. Téléverser, puis ouvrir le client web (`index.html`) sur le téléphone et se connecter à « Tour caravane ».
+2. Le téléphone règle l'heure à la connexion. Sans heure, l'écran affiche « --:-- » et « heure non réglée ».
+3. LoRa : relever le **DevEUI** affiché par le client, déclarer l'appareil dans l'application TTN (OTAA, même JoinEUI que les Heltec), puis saisir l'AppKey dans le client (Communication → LoRa). Le décodeur TTN et le flux Node-RED sont ceux des Heltec : rien à changer.
+4. Wi-Fi (facultatif) : saisir le réseau dans le client ; en mode Wi-Fi la carte reste éveillée.
+
+## Fonctionnement
+
+- Sur batterie : réveil au début de chaque minute, mesure AHT20, rafraîchissement partiel de l'écran, veille profonde. Un **relevé** (enregistré en flash et envoyé en LoRa) n'est pris que toutes les `veille_s` secondes (15 min par défaut) ; les autres réveils ne servent qu'à l'écran.
+- Rafraîchissement complet au démarrage et à chaque heure pile (efface les traces du partiel).
+- Bouton **BOOT** (ou mise sous tension) : la carte reste éveillée avec le Bluetooth pendant `inactivite_s`, puis se rendort. Le bouton USER (GPIO 45) ne peut pas réveiller la carte.
+- Historique 24 h : relu dans le journal des relevés (flash), un point par quart d'heure ; il survit donc à une coupure de batterie. Seuls les relevés datés y figurent.
+- Bandeau : nom de la carte, Bluetooth, Wi-Fi, LoRa (« LoRa sans clé » tant que l'AppKey manque), tension et charge de la LiPo (« USB » sans batterie).
+- Radio : le module HT-RA62 (SX1262) est piloté comme celui de la V3 (TCXO 1,8 V) sur son propre bus HSPI, alimenté par GPIO 47 seulement pendant l'envoi. À confirmer sur la carte : si la jonction échoue, vérifier le TCXO du module.
 
 ## Batterie
 

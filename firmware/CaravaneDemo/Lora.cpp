@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.cpp — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Lora.cpp — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -43,8 +43,16 @@ String Lora::texteEtat() const { return "absent (carte sans LoRa)"; }
 #include <SPI.h>
 #include <Preferences.h>
 
-// Heltec WiFi LoRa 32 V3 : SX1262 sur SPI (SCK 9, MISO 11, MOSI 10), NSS 8, DIO1 14, RESET 12, BUSY 13
+// SX1262 sur SPI (SCK 9, MISO 11, MOSI 10), NSS 8, DIO1 14, RESET 12, BUSY 13 : mêmes broches sur
+// la Heltec V3 et sur la tour (module HT-RA62). Sur la tour, l'écran e-paper occupe le bus SPI
+// principal (FSPI) : la radio a son propre bus (HSPI) et une alimentation commandée (GPIO47).
+#if CARTE_TOUR
+#include "driver/gpio.h"
+static SPIClass spiLora(HSPI);
+static SX1262 radio = new Module(8, 14, 12, 13, spiLora);
+#else
 static SX1262 radio = new Module(8, 14, 12, 13);
+#endif
 static LoRaWANNode noeud(&radio, &EU868);
 
 // Session LoRaWAN conservée pendant la veille profonde (la mémoire RTC n'est perdue qu'à la
@@ -83,7 +91,15 @@ bool Lora::demarrer(const String& devEuiHex, const String& joinEuiHex, const Str
     journalln("LoRa : AppKey absente ou invalide (à saisir depuis le téléphone)");
     return false;
   }
+#if CARTE_TOUR
+  gpio_hold_dis((gpio_num_t)BROCHE_LORA_EN);         // maintenue à l'état bas pendant la veille
+  pinMode(BROCHE_LORA_EN, OUTPUT);
+  digitalWrite(BROCHE_LORA_EN, HIGH);                // alimente le module radio
+  delay(10);
+  spiLora.begin(9, 11, 10, 8);
+#else
   SPI.begin(9, 11, 10, 8);
+#endif
   int16_t e = radio.begin(868.0, 125.0, 9, 7, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, 14, 8, 1.8, false);
   if (e != RADIOLIB_ERR_NONE) {
     journalf("LoRa : radio introuvable (code %d)\n", e);

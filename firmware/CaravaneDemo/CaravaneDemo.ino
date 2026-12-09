@@ -1,9 +1,10 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
-// CaravaneDemo — firmware de la carte caravane, pour Heltec V2 (ESP32) et V3 (ESP32-S3)
+// CaravaneDemo — firmware des cartes caravane : Heltec V2 (ESP32), Heltec V3 (ESP32-S3) et tour de
+// contrôle NM-EPD-420 (ESP32-S3, écran e-paper ; voir docs/tour.md et le point 5 ci-dessous)
 //
 //  1. Démarrage (mise sous tension, bouton USER, retour du secteur) : l'écran affiche le nom
 //     de la carte (« Hello world » s'il n'est pas défini), « bonjour! » et le n° de série,
@@ -18,9 +19,15 @@
 //     maintenue chaude ; après 5 min sans activité, l'écran ET le Bluetooth s'éteignent
 //     (le bouton les rallume). Sur V2, couper le Bluetooth libère la mémoire du HTTPS.
 //
-// Carte : voir Config.h (V3 : « Heltec WiFi LoRa 32(V3) » ; V2 : « Heltec WiFi Kit 32 »
-// avec le schéma de partition « Huge APP »).
-// Bibliothèques à installer : U8g2 (olikraus), ArduinoJson (Benoit Blanchon, v7).
+//  5. Tour : mêmes réglages, mêmes relevés et même LoRa que la V3. Sur batterie, elle se réveille
+//     chaque minute pour mettre à jour l'écran e-paper (heure, mesures, historique 24 h) et ne prend
+//     un relevé (enregistré puis envoyé en LoRa) que toutes les veille_s secondes. Le bouton BOOT
+//     la réveille avec le Bluetooth, comme le bouton USER des Heltec.
+//
+// Carte : voir Config.h (V3 : « Heltec WiFi LoRa 32(V3) » ; tour : « ESP32S3 Dev Module » ;
+// V2 : « Heltec WiFi Kit 32 » avec le schéma de partition « Huge APP »).
+// Bibliothèques à installer : U8g2 (olikraus), ArduinoJson (Benoit Blanchon, v7), RadioLib (V3, tour) ;
+// tour seulement : GxEPD2 (Jean-Marc Zingg), U8g2_for_Adafruit_GFX (olikraus).
 
 #include <ArduinoJson.h>
 #include "driver/rtc_io.h"
@@ -60,6 +67,17 @@ uint32_t dernierReleveMs = 0;
 uint32_t dernierEssaiPublicationMs = 0;
 
 bool lireSecteur() { return digitalRead(brocheSecteur) == LOW; }
+void allumerLed(bool allumee) { if (BROCHE_LED >= 0) digitalWrite(BROCHE_LED, allumee ? HIGH : LOW); }
+
+#if CARTE_TOUR
+// Tour sur batterie : réveil chaque minute pour l'écran, relevé toutes les veille_s secondes
+// Le journal (flash) reçoit au moins un relevé par quart d'heure, pour que l'historique 24 h de
+// l'écran soit complet et survive à une coupure de batterie ; le LoRa suit veille_s.
+constexpr uint32_t TOUR_RELEVE_MAX_S = 15 * 60;
+RTC_DATA_ATTR uint32_t secondesSansReleve = 0;    // depuis le dernier relevé (estimé d'après les veilles)
+RTC_DATA_ATTR uint32_t secondesSansLora = 0;      // depuis le dernier envoi LoRa
+RTC_DATA_ATTR uint32_t dureeVeillePrevue = 0;     // durée de la veille en cours
+#endif
 bool capteurChaud() { return surSecteur || reglages.wifiActif(); }   // CCS811 actif en continu
 bool peutDormir()   { return !surSecteur && !reglages.wifiActif(); } // veille profonde autorisée
 
@@ -109,6 +127,9 @@ void enregistrerReleve() {
   uint16_t index = 0;
   bool ok = releves.ajouter(r, &index);
   dernierReleveMs = millis();
+#if CARTE_TOUR
+  secondesSansReleve = 0;
+#endif
   if (ok && !r.horodatage && nbSansHeure < 16) sansHeure[nbSansHeure++] = { index, dernierReleveMs };
   journalf("Relevé n°%lu %s (%u à publier)\n", (unsigned long)r.numero, ok ? "enregistré" : "NON enregistré",
                 releves.aPublier());
@@ -116,7 +137,7 @@ void enregistrerReleve() {
 
 // Nom annoncé en Bluetooth : celui de la carte, sinon le modèle
 String nomBluetooth() {
-  return reglages.nom().length() ? reglages.nom() : String("Heltec ") + CARTE_NOM;
+  return reglages.nom().length() ? reglages.nom() : String(CARTE_NOM_BLE);
 }
 
 // Un relevé sous forme de ligne de la table Supabase caravane_releves : seulement les mesures
@@ -206,6 +227,9 @@ void configLoraEnvoyee();
 bool enCycleRapide = false;             // réveil éclair sur batterie (relevé puis veille)
 
 void publierLora() {
+#if CARTE_TOUR
+  secondesSansLora = 0;
+#endif
   if (!CARTE_LORA) return;
   demarrerLora();
   if (!lora.pret()) return;
@@ -595,7 +619,75 @@ void traiterCommande(const String& ligne) {
 
 // ---------- Écran ----------
 
+#if CARTE_TOUR
+// Pourcentage approximatif d'une LiPo d'après sa tension (3,30 V = vide, 4,15 V = pleine)
+static int pourcentLipo(uint16_t mv) {
+  if (mv >= 4150) return 100;
+  if (mv <= 3300) return 0;
+  return (mv - 3300) * 100 / 850;
+}
+
+// Prépare ce que l'écran de la tour affiche : mesures en cours, historique 24 h tiré du journal
+void remplirVueTour(VueTour& v) {
+  v.titre = reglages.nom().length() ? reglages.nom() : String("TOUR DE CONTRÔLE");
+  String e;
+  if (ble.connecte()) e = "BT · ";
+  else if (ble.actif()) e = "bt · ";
+  if (reglages.wifiActif()) e += reseau.connecte() ? "Wi-Fi · " : "Wi-Fi? · ";
+  if (reglages.loraActif()) e += reglages.loraPret() ? "LoRa · " : "LoRa sans clé · ";
+  if (vbatMv >= 2500 && vbatMv <= 4500) {
+    char b[24];
+    snprintf(b, sizeof b, "LiPo %u,%02u V · %d %%", vbatMv / 1000, (vbatMv % 1000) / 10, pourcentLipo(vbatMv));
+    e += b;
+  } else {
+    e += "USB";
+  }
+  v.etat = e;
+  v.heureValide = Horloge::valide();
+  v.heureLocale = Horloge::epoch() + (time_t)reglages.fuseauMin() * 60;
+  char o[32];
+  int16_t tz = reglages.fuseauMin();
+  snprintf(o, sizeof o, "heure locale UTC%+d%s", tz / 60, tz % 60 ? ":30" : "");
+  v.origineHeure = o;
+  v.temp = capteurs.principale(G_TEMP);
+  v.hum  = capteurs.principale(G_HUM);
+  if (!v.heureValide) return;                        // sans heure, pas de place dans les 24 h
+  static Releve tampon[160];                         // 160 relevés : 24 h même à 10 min d'intervalle
+  size_t n = releves.recents(tampon, 160);
+  uint32_t maintenant = (uint32_t)Horloge::epoch();
+  for (size_t i = 0; i < n; i++) {
+    const Releve& r = tampon[i];
+    if (!r.horodatage || r.horodatage > maintenant || maintenant - r.horodatage >= 24UL * 3600) continue;
+    int creneau = VUE_POINTS - 1 - (int)((maintenant - r.horodatage) / (15 * 60));
+    for (uint8_t k = 0; k < r.nb && k < RELEVE_VOIES_MAX; k++) {
+      if (r.voies[k] & 0x80) continue;               // capteur secondaire : on garde le principal
+      uint8_t g = grandeurDeVoie(r.voies[k]);
+      if (g == G_TEMP) v.histT[creneau] = r.valeurs[k];   // dixièmes, comme l'écran
+      if (g == G_HUM)  v.histH[creneau] = r.valeurs[k];
+    }
+  }
+}
+
+// Redessine l'écran quand la minute change (rafraîchissement complet au premier dessin de chaque
+// démarrage et à chaque heure pile, partiel sinon)
+void rafraichirTour(bool forcer) {
+  static int32_t derniereMinute = -1;
+  int32_t minute = Horloge::valide() ? (int32_t)(Horloge::epoch() / 60) : (int32_t)(millis() / 60000);
+  if (!forcer && minute == derniereMinute) return;
+  bool complet = derniereMinute < 0 ||
+                 (Horloge::valide() && ((Horloge::epoch() + (time_t)reglages.fuseauMin() * 60) / 60) % 60 == 0);
+  derniereMinute = minute;
+  VueTour v;
+  remplirVueTour(v);
+  ecran.afficherTour(v, complet);
+}
+#endif
+
 void rafraichirEcran() {
+#if CARTE_TOUR
+  rafraichirTour(false);
+  return;
+#endif
   const float tC = capteurs.principale(G_TEMP), hP = capteurs.principale(G_HUM),
               pH = capteurs.principale(G_PRESS), co2 = capteurs.principale(G_ECO2),
               cov = capteurs.principale(G_TVOC);
@@ -645,13 +737,20 @@ void rafraichirEcran() {
 // ---------- Veille ----------
 
 void entrerEnVeille() {
-  journalf("Veille profonde pour %lu s\n", (unsigned long)reglages.veilleS());
+  uint32_t duree = reglages.veilleS();
+#if CARTE_TOUR
+  // Tour : réveil au début de la minute suivante, pour l'heure de l'écran
+  duree = Horloge::valide() ? 60 - (uint32_t)(Horloge::epoch() % 60) : AFFICHAGE_TOUR_S;
+  if (duree < 5) duree += 60;
+  dureeVeillePrevue = duree;
+#endif
+  journalf("Veille profonde pour %lu s\n", (unsigned long)duree);
   Serial.flush();
-  digitalWrite(BROCHE_LED, LOW);
+  allumerLed(false);
   reseau.arreter();
   lora.sauverSession();                              // la session LoRaWAN survit à la veille
   ecran.eteindre();                                  // coupe aussi Vext, donc les capteurs
-  esp_sleep_enable_timer_wakeup((uint64_t)reglages.veilleS() * 1000000ULL);
+  esp_sleep_enable_timer_wakeup((uint64_t)duree * 1000000ULL);
   esp_sleep_enable_ext0_wakeup((gpio_num_t)BROCHE_BOUTON, 0);   // bouton USER
   // Retour du secteur : le contact sec ramène la broche secteur à la masse
   if (rtc_gpio_is_valid_gpio((gpio_num_t)brocheSecteur)) {
@@ -667,16 +766,38 @@ void entrerEnVeille() {
 }
 
 // Réveil par la minuterie sur batterie : relevé, enregistrement, envoi LoRa, et on se rendort.
+// Tour : réveil chaque minute ; mise à jour de l'écran, et relevé seulement toutes les veille_s s.
 void cycleRapide(uint8_t sda, uint8_t scl, bool busPartage) {
+#if CARTE_TOUR
+  ecran.demarrer(busPartage);                        // alimente l'AHT20 et prépare l'e-paper
+#else
   pinMode(BROCHE_VEXT, OUTPUT);
-  digitalWrite(BROCHE_VEXT, LOW);                    // alimente les capteurs (l'écran reste éteint)
+  digitalWrite(BROCHE_VEXT, VEXT_ACTIF);             // alimente les capteurs (l'écran reste éteint)
   delay(50);
+#endif
   capteurs.demarrer(sda, scl, busPartage, &reglages.etalonnage());
   batterie.demarrer();
   releves.demarrer();
-  enregistrerReleve();
   enCycleRapide = true;
+#if CARTE_TOUR
+  secondesSansReleve += dureeVeillePrevue;
+  secondesSansLora += dureeVeillePrevue;
+  uint32_t periodeJournal = min(reglages.veilleS(), TOUR_RELEVE_MAX_S);
+  if (secondesSansReleve + 30 >= periodeJournal) {       // 30 s de marge : la minute est arrondie
+    enregistrerReleve();                             // gardé en flash, même sans réseau
+    if (secondesSansLora + 30 >= reglages.veilleS()) {
+      secondesSansLora = 0;
+      if (reglages.loraActif()) publierLora();
+    }
+  } else {
+    capteurs.lire();                                 // mesure pour l'écran seulement
+    vbatMv = lireVbat();
+  }
+  rafraichirTour(true);
+#else
+  enregistrerReleve();
   if (reglages.loraActif()) publierLora();
+#endif
   entrerEnVeille();
 }
 
@@ -710,12 +831,12 @@ void setup() {
   esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
 
   pinMode(BROCHE_BOUTON, INPUT_PULLUP);
-  pinMode(BROCHE_LED, OUTPUT);
-  digitalWrite(BROCHE_LED, LOW);                     // LED éteinte hors connexion Bluetooth
+  if (BROCHE_LED >= 0) pinMode(BROCHE_LED, OUTPUT);
+  allumerLed(false);                                 // LED éteinte hors connexion Bluetooth
   reglages.charger();
   if (!reglages.journal() && cause != ESP_SLEEP_WAKEUP_TIMER) Serial.println("Journal série désactivé (réactivable depuis le téléphone : Administration)");
   journalActif() = reglages.journal();
-  journalf("CaravaneDemo %s — carte Heltec %s, n° %s, nom « %s »\n", FIRMWARE_VERSION, CARTE_NOM, idCarte.c_str(), reglages.nomAffiche().c_str());
+  journalf("CaravaneDemo %s — carte %s, n° %s, nom « %s »\n", FIRMWARE_VERSION, CARTE_NOM, idCarte.c_str(), reglages.nomAffiche().c_str());
 
   brocheSecteur = reglages.secteur();
   if (rtc_gpio_is_valid_gpio((gpio_num_t)brocheSecteur)) rtc_gpio_deinit((gpio_num_t)brocheSecteur);
@@ -753,7 +874,7 @@ void setup() {
 void loop() {
   ble.entretenir();
   reseau.entretenir();
-  digitalWrite(BROCHE_LED, ble.connecte() ? HIGH : LOW);
+  allumerLed(ble.connecte());
 
   if (digitalRead(BROCHE_BOUTON) == LOW || (ble.actif() && ble.activiteDepuisDernierAppel())) reveillerEcran();
 

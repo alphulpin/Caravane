@@ -423,7 +423,7 @@ function afficherEtatCarte(m){
 
 function afficherAdmin(m, remplir){
   if (m.carte == null) return;                     // ancien firmware sans administration
-  $("aCarte").textContent = "Heltec " + m.carte;
+  $("aCarte").textContent = m.carte === "TOUR" ? "Tour (NM-EPD-420)" : "Heltec " + m.carte;
   $("aId").textContent = m.id_carte || "--";
   $("aEui").textContent = m.dev_eui || "sans LoRa";
   if (m.releves) $("aRel").innerHTML = m.releves.nombre + " <small>dont " + m.releves.a_publier + " à publier, sur " + m.releves.capacite + "</small>";
@@ -712,6 +712,7 @@ const TYPES = {
   bmp280:  {nom: "BMP280",            gr: ["temp_c","press_hpa"],           adr: [0x76, 0x77]},
   si7021:  {nom: "Si7021 / HTU21D",   gr: ["temp_c","hum_pct"],             adr: [0x40]},
   hdc1080: {nom: "HDC1080",           gr: ["temp_c","hum_pct"],             adr: [0x40]},
+  aht20:   {nom: "AHT20 / AHT10",     gr: ["temp_c","hum_pct"],             adr: [0x38]},
   ccs811:  {nom: "CCS811 (qualité d'air)", gr: ["eco2_ppm","tvoc_ppb"],     adr: [0x5A, 0x5B]},
   pont:    {nom: "Pont diviseur (entrée analogique)", gr: ["bat12_mv"],     broche: true},
 };
