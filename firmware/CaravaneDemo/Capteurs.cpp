@@ -4,6 +4,7 @@
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
 #include "Capteurs.h"
+#include "Config.h"                               // CARTE_TOUR
 #include "Journal.h"
 #include <Preferences.h>
 
