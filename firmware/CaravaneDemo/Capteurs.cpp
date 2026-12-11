@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Capteurs.cpp — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
+// Capteurs.cpp — firmware CaravaneDemo, version 0.12.1 — dernière modification : 2026-12-11
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -98,6 +98,11 @@ void Capteurs::demarrer(uint8_t sda, uint8_t scl, bool partage, const Etalonnage
   bool existe = nvs.isKey("n");                   // posé à chaque enregistrement, même liste vide
   nvs.end();
   if (!existe) creerListe(etalAncien);            // premier démarrage de cette version
+#if CARTE_TOUR
+  // Tour : son AHT20 est soudé. Une liste vide (laissée par un ancien firmware, ou effacée) est
+  // recréée dès qu'il répond ; elle n'est réécrite qu'une fois, puisqu'elle ne sera plus vide.
+  else if (_n == 0 && repond(0x38)) creerListe(etalAncien);
+#endif
 
   _ccsActif = false;
   for (uint8_t i = 0; i < _n; i++) _etat[i] = Etat(), _etat[i].present = initialiser(i);
