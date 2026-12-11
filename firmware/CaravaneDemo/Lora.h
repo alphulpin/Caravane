@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Lora.h — firmware CaravaneDemo, version 0.12.1 — dernière modification : 2026-12-11
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -43,12 +43,17 @@ public:
   // Oublie la session ; avec aussiNonces, oublie aussi les nonces (nouvelle clé : la carte repart
   // de zéro, il faut alors aussi réinitialiser les nonces de l'appareil dans TTN)
   void oublier(bool aussiNonces);
+  // Après une coupure de la radio (veille légère de la tour) : tout sera réinitialisé au prochain
+  // demarrer(), session comprise (restaurée depuis la copie RTC)
+  void couper() { _pret = false; }
 
   const EtatLora& etat() const { return _etat; }
   String texteEtat() const;     // « connecté », « non connecté (code) », « clé manquante »…
 
 private:
   bool connecter();
+  void demanderHeure();         // DeviceTimeReq : au démarrage sans heure, puis une fois par jour
+  void lireHeure();
   bool _pret = false;
   EtatLora _etat;
 };

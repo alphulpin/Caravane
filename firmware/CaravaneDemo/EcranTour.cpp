@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// EcranTour.cpp — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
+// EcranTour.cpp — firmware CaravaneDemo, version 0.12.1 — dernière modification : 2026-12-11
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -211,7 +211,7 @@ static void dessiner(const VueTour& v) {
     u8f.setFont(u8g2_font_helvB14_tf);
     texteDroite(390, 50, "heure non réglée");
     u8f.setFont(u8g2_font_helvR10_tf);
-    texteDroite(390, 70, "connectez le téléphone");
+    texteDroite(390, 70, "LoRa ou téléphone");
   }
   u8f.setFont(u8g2_font_helvR08_tf);
   texteDroite(390, 88, v.origineHeure);

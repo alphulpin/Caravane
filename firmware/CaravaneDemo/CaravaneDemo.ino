@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.12.1 — dernière modification : 2026-12-11
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -736,14 +736,17 @@ void rafraichirEcran() {
 
 // ---------- Veille ----------
 
-void entrerEnVeille() {
-  uint32_t duree = reglages.veilleS();
 #if CARTE_TOUR
-  // Tour : réveil au début de la minute suivante, pour l'heure de l'écran
-  duree = Horloge::valide() ? 60 - (uint32_t)(Horloge::epoch() % 60) : AFFICHAGE_TOUR_S;
-  if (duree < 5) duree += 60;
-  dureeVeillePrevue = duree;
+void veilleTour();
+static void minuteTour(uint32_t ecouleS);
 #endif
+
+void entrerEnVeille() {
+#if CARTE_TOUR
+  veilleTour();                                      // veille légère : revient sur appui d'un bouton
+  return;
+#endif
+  uint32_t duree = reglages.veilleS();
   journalf("Veille profonde pour %lu s\n", (unsigned long)duree);
   Serial.flush();
   allumerLed(false);
@@ -780,26 +783,85 @@ void cycleRapide(uint8_t sda, uint8_t scl, bool busPartage) {
   releves.demarrer();
   enCycleRapide = true;
 #if CARTE_TOUR
-  secondesSansReleve += dureeVeillePrevue;
-  secondesSansLora += dureeVeillePrevue;
-  uint32_t periodeJournal = min(reglages.veilleS(), TOUR_RELEVE_MAX_S);
-  if (secondesSansReleve + 30 >= periodeJournal) {       // 30 s de marge : la minute est arrondie
-    enregistrerReleve();                             // gardé en flash, même sans réseau
-    if (secondesSansLora + 30 >= reglages.veilleS()) {
-      secondesSansLora = 0;
-      if (reglages.loraActif()) publierLora();
-    }
-  } else {
-    capteurs.lire();                                 // mesure pour l'écran seulement
-    vbatMv = lireVbat();
-  }
-  rafraichirTour(true);
+  minuteTour(dureeVeillePrevue);                     // (réveil d'une ancienne veille profonde)
 #else
   enregistrerReleve();
   if (reglages.loraActif()) publierLora();
 #endif
   entrerEnVeille();
 }
+
+#if CARTE_TOUR
+// Durée jusqu'au début de la minute suivante (heure de l'écran)
+static uint32_t secondesJusquaMinute() {
+  uint32_t d = Horloge::valide() ? 60 - (uint32_t)(Horloge::epoch() % 60) : AFFICHAGE_TOUR_S;
+  return d < 5 ? d + 60 : d;
+}
+
+// Réveil de la minute : relevé en flash au moins tous les quarts d'heure, LoRa toutes les veille_s,
+// sinon simple mesure pour l'écran ; puis mise à jour de l'écran
+static void minuteTour(uint32_t ecouleS) {
+  secondesSansReleve += ecouleS;
+  secondesSansLora += ecouleS;
+  uint32_t periodeJournal = min(reglages.veilleS(), TOUR_RELEVE_MAX_S);
+  if (secondesSansReleve + 30 >= periodeJournal) {       // 30 s de marge : la minute est arrondie
+    enregistrerReleve();                             // gardé en flash, même sans réseau
+    if (secondesSansLora + 30 >= reglages.veilleS() && reglages.loraActif()) publierLora();
+  } else {
+    capteurs.lire();
+    vbatMv = lireVbat();
+  }
+  rafraichirTour(true);
+}
+
+// Veille de la tour. Veille LÉGÈRE plutôt que profonde : le bouton USER (GPIO 45) n'est pas une
+// broche RTC et ne pourrait pas réveiller une veille profonde. La mémoire est gardée, chaque minute
+// coûte donc moins (pas de redémarrage) ; la consommation en veille est un peu plus forte (~0,3 mA).
+// Revient (vers loop(), Bluetooth allumé) sur appui de USER ou de BOOT.
+void veilleTour() {
+  ble.arreter();
+  reseau.arreter();
+  allumerLed(false);
+  for (;;) {
+    uint32_t duree = secondesJusquaMinute();
+    journalf("Veille légère pour %lu s\n", (unsigned long)duree);
+    Serial.flush();
+    lora.sauverSession();
+    lora.couper();                                   // radio coupée : réinitialisée au prochain envoi
+    ecran.eteindre();                                // AHT20, radio et audio coupés, e-paper en sommeil
+    esp_sleep_enable_timer_wakeup((uint64_t)duree * 1000000ULL);
+    gpio_wakeup_enable((gpio_num_t)BROCHE_BOUTON, GPIO_INTR_LOW_LEVEL);
+    gpio_wakeup_enable((gpio_num_t)BROCHE_BOUTON2, GPIO_INTR_LOW_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+    uint32_t avant = millis();
+    esp_light_sleep_start();
+    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    gpio_wakeup_disable((gpio_num_t)BROCHE_BOUTON);
+    gpio_wakeup_disable((gpio_num_t)BROCHE_BOUTON2);
+    pinMode(BROCHE_BOUTON, INPUT_PULLUP);
+    pinMode(BROCHE_BOUTON2, INPUT_PULLUP);
+    uint32_t ecouleS = (millis() - avant + 500) / 1000;   // millis() continue pendant la veille légère
+
+    uint8_t sda = reglages.capteursSda(), scl = reglages.capteursScl();
+    ecran.demarrer(false);                           // réalimente l'AHT20 et réveille l'e-paper
+    capteurs.demarrer(sda, scl, false, &reglages.etalonnage());
+    if (cause == ESP_SLEEP_WAKEUP_TIMER) {
+      minuteTour(ecouleS);
+      continue;
+    }
+    journalln("Réveil par bouton : Bluetooth");      // USER ou BOOT
+    secondesSansReleve += ecouleS;
+    secondesSansLora += ecouleS;
+    derniereActiviteMs = millis();
+    ble.demarrer(nomBluetooth().c_str());
+    vbatMv = lireVbat();
+    capteurs.lire();
+    rafraichirTour(true);
+    return;
+  }
+}
+#endif
 
 // Bascule secteur / batterie (vérifiée chaque seconde)
 void suivreSecteur() {
@@ -831,6 +893,7 @@ void setup() {
   esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
 
   pinMode(BROCHE_BOUTON, INPUT_PULLUP);
+  if (BROCHE_BOUTON2 >= 0) pinMode(BROCHE_BOUTON2, INPUT_PULLUP);
   if (BROCHE_LED >= 0) pinMode(BROCHE_LED, OUTPUT);
   allumerLed(false);                                 // LED éteinte hors connexion Bluetooth
   reglages.charger();
@@ -876,7 +939,8 @@ void loop() {
   reseau.entretenir();
   allumerLed(ble.connecte());
 
-  if (digitalRead(BROCHE_BOUTON) == LOW || (ble.actif() && ble.activiteDepuisDernierAppel())) reveillerEcran();
+  bool bouton = digitalRead(BROCHE_BOUTON) == LOW || (BROCHE_BOUTON2 >= 0 && digitalRead(BROCHE_BOUTON2) == LOW);
+  if (bouton || (ble.actif() && ble.activiteDepuisDernierAppel())) reveillerEcran();
 
   // À chaque connexion, on pousse l'état courant (le téléphone peut aussi le demander avec "{}").
   if (ble.nouvelleConnexion()) { delay(1000); ble.envoyerLigne(etatJson()); }

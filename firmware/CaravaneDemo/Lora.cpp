@@ -1,9 +1,10 @@
 // ==== Caravane =======================================================================
-// Lora.cpp — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
+// Lora.cpp — firmware CaravaneDemo, version 0.12.1 — dernière modification : 2026-12-11
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
 #include "Lora.h"
+#include "Horloge.h"
 #include "Journal.h"
 #include "Releves.h"
 
@@ -35,6 +36,8 @@ void Lora::sauverSession() {}
 size_t Lora::chargeMax() { return 0; }
 void Lora::oublier(bool) {}
 bool Lora::connecter() { return false; }
+void Lora::demanderHeure() {}
+void Lora::lireHeure() {}
 String Lora::texteEtat() const { return "absent (carte sans LoRa)"; }
 
 #else
@@ -62,6 +65,8 @@ RTC_DATA_ATTR static bool sessionRtcValide = false;
 // Échecs de connexion successifs : on espace les tentatives pour économiser la batterie
 RTC_DATA_ATTR static uint8_t echecsConnexion = 0;
 RTC_DATA_ATTR static uint16_t tentativesSautees = 0;
+RTC_DATA_ATTR static uint32_t heureReseauLe = 0;    // epoch de la dernière mise à l'heure par le réseau
+static bool heureDemandee = false;
 
 static uint64_t hexVersU64(const String& h) {
   uint64_t v = 0;
@@ -185,6 +190,7 @@ bool Lora::envoyer(const uint8_t* donnees, size_t taille, uint8_t port) {
     _etat.code = RADIOLIB_ERR_UPLINK_UNAVAILABLE;
     return false;
   }
+  demanderHeure();
   LoRaWANEvent_t montant, descendant;
   uint8_t recu[32];
   size_t tailleRecue = 0;
@@ -193,6 +199,8 @@ bool Lora::envoyer(const uint8_t* donnees, size_t taille, uint8_t port) {
   _etat.toaMs = noeud.getLastToA();
   _etat.trames = noeud.getFCntUp();
   if (e > 0) { _etat.rssi = (int16_t)radio.getRSSI(); _etat.snr = radio.getSNR(); }
+  if (e > 0) lireHeure();
+  heureDemandee = false;
   sauverSession();
   if (e < RADIOLIB_ERR_NONE) {
     journalf("LoRa : échec d'envoi (code %d)\n", e);
@@ -203,6 +211,26 @@ bool Lora::envoyer(const uint8_t* donnees, size_t taille, uint8_t port) {
            (unsigned long)montant.fCnt, (unsigned)taille, port, (unsigned long)_etat.toaMs, montant.datarate,
            e > 0 ? ", réponse du réseau reçue" : "");
   return true;
+}
+
+// Heure du réseau (commande MAC DeviceTime, LoRaWAN 1.0.3) : la réponse arrive dans la fenêtre de
+// réception qui suit l'envoi. Une fois par jour au plus (TTN : 10 descendants par jour et par carte),
+// et tout de suite si la carte n'a pas d'heure (coupure de batterie).
+void Lora::demanderHeure() {
+  bool besoin = !Horloge::valide() || !heureReseauLe ||
+                (uint32_t)Horloge::epoch() - heureReseauLe >= 24UL * 3600;
+  if (!besoin) return;
+  if (noeud.sendMacCommandReq(RADIOLIB_LORAWAN_MAC_DEVICE_TIME) == RADIOLIB_ERR_NONE) heureDemandee = true;
+}
+
+void Lora::lireHeure() {
+  if (!heureDemandee) return;
+  uint32_t t = 0;
+  uint16_t ms = 0;
+  if (noeud.getMacDeviceTimeAns(&t, &ms, true) != RADIOLIB_ERR_NONE) return;
+  if (!Horloge::regler((int64_t)t)) return;
+  heureReseauLe = t;
+  journalf("LoRa : heure reçue du réseau (%s)\n", Horloge::iso8601((time_t)t).c_str());
 }
 
 size_t Lora::chargeMax() {

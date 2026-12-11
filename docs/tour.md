@@ -42,9 +42,10 @@ RockBase NM-EPD-420-BW : ESP32-S3R8 (16 Mo flash, PSRAM octale), e-paper GYE042A
 
 ## Fonctionnement
 
-- Sur batterie : réveil au début de chaque minute, mesure AHT20, rafraîchissement partiel de l'écran, veille profonde. Un **relevé** (enregistré en flash et envoyé en LoRa) n'est pris que toutes les `veille_s` secondes (15 min par défaut) ; les autres réveils ne servent qu'à l'écran.
+- Sur batterie : réveil au début de chaque minute, mesure AHT20, rafraîchissement partiel de l'écran, veille **légère** (depuis 0.12.1 ; le bouton USER, GPIO 45, n'est pas une broche RTC et ne peut réveiller qu'une veille légère ; ~0,3 mA en veille, sans redémarrage à chaque minute). Un **relevé** (enregistré en flash et envoyé en LoRa) n'est pris que toutes les `veille_s` secondes (15 min par défaut) ; les autres réveils ne servent qu'à l'écran.
 - Rafraîchissement complet au démarrage et à chaque heure pile (efface les traces du partiel).
-- Bouton **BOOT** (ou mise sous tension) : la carte reste éveillée avec le Bluetooth pendant `inactivite_s`, puis se rendort. Le bouton USER (GPIO 45) ne peut pas réveiller la carte.
+- Bouton **USER** ou **BOOT** (ou mise sous tension) : la carte reste éveillée avec le Bluetooth pendant `inactivite_s` (5 min par défaut), puis se rendort. Hors de ces 5 minutes, la carte n'émet pas en Bluetooth : appuyer sur USER avant de se connecter.
+- Heure : l'ESP32-S3 la garde pendant la veille, pas sans alimentation (la carte n'a pas de RTC sauvegardée par pile). Elle est reprise automatiquement : par le **réseau LoRa** (commande DeviceTime, au premier envoi sans heure puis une fois par jour, soit 1 descendant/jour sur les 10 permis par TTN), par le téléphone à chaque connexion Bluetooth, ou par Internet en mode Wi-Fi.
 - Historique 24 h : relu dans le journal des relevés (flash), un point par quart d'heure ; il survit donc à une coupure de batterie. Seuls les relevés datés y figurent.
 - Bandeau : nom de la carte, Bluetooth, Wi-Fi, LoRa (« LoRa sans clé » tant que l'AppKey manque), tension et charge de la LiPo (« USB » sans batterie).
 - Radio : le module HT-RA62 (SX1262) est piloté comme celui de la V3 (TCXO 1,8 V) sur son propre bus HSPI, alimenté par GPIO 47 seulement pendant l'envoi. À confirmer sur la carte : si la jonction échoue, vérifier le TCXO du module.
