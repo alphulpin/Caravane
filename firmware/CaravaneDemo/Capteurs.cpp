@@ -107,6 +107,9 @@ void Capteurs::demarrer(uint8_t sda, uint8_t scl, bool partage, const Etalonnage
   _ccsActif = false;
   for (uint8_t i = 0; i < _n; i++) _etat[i] = Etat(), _etat[i].present = initialiser(i);
   journalf("Capteurs : %s\n", diagnostic().c_str());
+  String adr;
+  for (uint8_t i = 0; i < _nbAdresses; i++) { char b[6]; snprintf(b, sizeof b, " 0x%02X", _adresses[i]); adr += b; }
+  journalf("Bus I2C (SDA %u, SCL %u) :%s\n", sda, scl, _nbAdresses ? adr.c_str() : " aucune réponse");
 }
 
 void Capteurs::balayer() {
