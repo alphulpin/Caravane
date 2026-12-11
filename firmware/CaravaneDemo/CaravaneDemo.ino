@@ -603,7 +603,11 @@ void traiterCommande(const String& ligne) {
     serializeJson(d, l);
     ble.envoyerLigne(l);
   }
-  else if (cmd == "releve") { enregistrerReleve(); dernierEssaiPublicationMs = 0; }
+  else if (cmd == "releve") {                        // relevé immédiat, publié en Wi-Fi et en LoRa
+    enregistrerReleve();
+    dernierEssaiPublicationMs = 0;
+    if (reglages.loraActif()) publierLora();         // quelques secondes si la carte doit d'abord joindre TTN
+  }
   else if (cmd == "effacer_nom") reglages.effacerNom();
   else if (cmd == "effacer_releves") { releves.effacer(); nbSansHeure = 0; }
   if (nomBluetooth() != nomAvant) ble.renommer(nomBluetooth());
