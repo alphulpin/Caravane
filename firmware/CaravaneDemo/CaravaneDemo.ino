@@ -44,7 +44,7 @@
 #include "Capteurs.h"
 #include "Reseau.h"
 #include "Releves.h"
-#include "Locale.h"
+#include "LiaisonLocale.h"
 
 Reglages reglages;
 Ecran ecran;

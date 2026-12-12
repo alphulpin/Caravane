@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Locale.h — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
+// LiaisonLocale.h — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -13,6 +13,7 @@
 //    après un appui sur USER, lui envoie la clé réseau chiffrée (échange de clés X25519, AES-CCM).
 // La V2 n'a pas de radio LoRa : tout y est sans effet.
 #pragma once
+// (Ne pas nommer ce fichier « Locale.h » : sous Windows, il masquerait <locale.h> du système.)
 #include <Arduino.h>
 #include "Config.h"
 

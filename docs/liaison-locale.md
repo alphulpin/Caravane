@@ -201,7 +201,7 @@ le nombre de capteurs relayés ; à évaluer quand le premier capteur simple exi
 
 ## Mise en œuvre (firmware 0.13.0)
 
-- Module `Locale.h/.cpp` ; la radio est partagée avec le LoRaWAN par `Lora::radioPrete()`.
+- Module `LiaisonLocale.h/.cpp` ; la radio est partagée avec le LoRaWAN par `Lora::radioPrete()`.
 - **Capteur (V3)** : trame relevé après chaque relevé enregistré (avant le LoRaWAN), 1,5 s d'écoute de
   l'accusé, heure recalée. Non appairé : demandes d'appairage toutes les 10 s pendant 2 min après la
   mise sous tension ou un appui sur le bouton PRG. Appui de 10 s sur PRG : oubli de la clé.
@@ -228,7 +228,7 @@ le nombre de capteurs relayés ; à évaluer quand le premier capteur simple exi
 
 ## Étapes de réalisation
 
-1. Trame locale et signature dans un module commun (`Locale.h/.cpp`), clé réseau réglable par Bluetooth.
+1. Trame locale et signature dans un module commun (`LiaisonLocale.h/.cpp`), clé réseau remise par l'appairage radio.
 2. V3 : émission de la trame relevé avant le LoRaWAN, fenêtre d'accusé, recalage de l'heure.
 3. Tour : réception en écoute continue (sur USB), accusé, journal `/distants.bin`, affichage simple.
 4. Créneaux et automate côté tour ; compensation de dérive côté capteur.

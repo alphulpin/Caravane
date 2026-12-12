@@ -1,9 +1,9 @@
 // ==== Caravane =======================================================================
-// Locale.cpp — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
+// LiaisonLocale.cpp — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
-#include "Locale.h"
+#include "LiaisonLocale.h"
 #include "Journal.h"
 
 String CarteDistante::nom() const {
