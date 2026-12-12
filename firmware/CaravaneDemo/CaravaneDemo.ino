@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.14.0 — dernière modification : 2026-12-12
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.14.1 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -65,6 +65,10 @@ void rafraichirTour(bool forcer);
 void pageSuivante(bool dessiner = true);
 void appuiCourtTour(bool dessiner = true);
 bool userIgnore = false;          // appui déjà traité au réveil : attendre qu'il soit relâché
+// Appui bref sur USER pendant que loop() est occupée (dessin de l'écran ~1 s, Bluetooth) : mémorisé
+// par interruption pour ne pas être perdu
+volatile bool userAppuye = false;
+void IRAM_ATTR surUser() { userAppuye = true; }
 String evenementTour;             // message de la liaison locale affiché dans le bandeau
 uint32_t evenementMs = 0;
 #else
@@ -1094,6 +1098,7 @@ void veilleTour() {
     esp_sleep_enable_timer_wakeup((uint64_t)duree * 1000000ULL);
     gpio_wakeup_enable((gpio_num_t)BROCHE_BOUTON, GPIO_INTR_LOW_LEVEL);
     gpio_wakeup_enable((gpio_num_t)BROCHE_BOUTON2, GPIO_INTR_LOW_LEVEL);
+    detachInterrupt(BROCHE_BOUTON2);                 // le réveil par niveau remplace l'interruption
     if (ecoute) {
       locale.suspendre();                            // pas d'interruption DIO1 pendant la veille
       gpio_wakeup_enable((gpio_num_t)BROCHE_DIO1, GPIO_INTR_HIGH_LEVEL);   // trame reçue
@@ -1110,6 +1115,8 @@ void veilleTour() {
     gpio_wakeup_disable((gpio_num_t)BROCHE_BOUTON2);
     pinMode(BROCHE_BOUTON, INPUT_PULLUP);
     pinMode(BROCHE_BOUTON2, INPUT_PULLUP);
+    userAppuye = false;
+    attachInterrupt(BROCHE_BOUTON2, surUser, FALLING);
     if (ecoute) {
       gpio_wakeup_disable((gpio_num_t)BROCHE_DIO1);
       locale.reprendre();
@@ -1188,13 +1195,17 @@ void suivreLiaisonLocale() {
   static bool longFait = false;
   bool user = digitalRead(BROCHE_BOUTON2) == LOW;
   if (userIgnore) {
-    if (!user) userIgnore = false;
+    if (!user) { userIgnore = false; userAppuye = false; }
   } else if (user) {
     if (!appuiMs) { appuiMs = millis(); longFait = false; }
     else if (!longFait && millis() - appuiMs >= 3000) { longFait = true; actionUserTour(); }
   } else if (appuiMs) {
     if (!longFait) appuiCourtTour();
     appuiMs = 0;
+    userAppuye = false;
+  } else if (userAppuye) {                           // appui bref passé inaperçu pendant un dessin
+    userAppuye = false;
+    appuiCourtTour();
   }
   if (locale.traiter()) {
     String ev = locale.evenement();
@@ -1240,6 +1251,9 @@ void setup() {
 
   pinMode(BROCHE_BOUTON, INPUT_PULLUP);
   if (BROCHE_BOUTON2 >= 0) pinMode(BROCHE_BOUTON2, INPUT_PULLUP);
+#if CARTE_TOUR
+  attachInterrupt(BROCHE_BOUTON2, surUser, FALLING);
+#endif
   if (BROCHE_LED >= 0) pinMode(BROCHE_LED, OUTPUT);
   allumerLed(false);                                 // LED éteinte hors connexion Bluetooth
   reglages.charger();
