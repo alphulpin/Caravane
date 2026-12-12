@@ -1,6 +1,6 @@
 # Liaison locale capteurs ↔ tour (spécification, version 1 — projet)
 
-État : **projet à relire**, rien n'est encore codé. Dernière modification : 2026-12-12.
+État : étapes 1 à 3 et appairage radio **codés dans le firmware 0.13.0, à tester** ; étapes 4 et 5 à venir. Dernière modification : 2026-12-12.
 
 ## But
 
@@ -49,8 +49,9 @@ par une signature de 4 octets (sauf les trames d'appairage, protégées autremen
 
 4 octets : début du HMAC-SHA256 (clé réseau, en-tête + contenu). Une trame dont le réseau ou la
 signature ne correspond pas est ignorée sans réponse. La tour garde le dernier compteur reçu de
-chaque carte et refuse une trame plus ancienne (rejeu). La clé réseau (16 octets) se saisit par
-Bluetooth sur chaque carte, comme l'AppKey LoRaWAN (champ `locale_cle`, jamais publié).
+chaque carte et refuse une trame plus ancienne (rejeu). La clé réseau (16 octets) est créée par la
+tour à son premier démarrage et remise à chaque carte par l'appairage radio (jamais publiée, jamais
+saisie à la main).
 
 ### Type 1 — relevé (capteur → tour)
 
@@ -111,7 +112,7 @@ Clés prévues : 1 période (uint16, s), 2 nom (texte, 12 octets max), 3 seuil d
 - Avant le premier accusé (heure inconnue ou jamais appairée), la carte émet à son rythme et envoie une
   annonce au démarrage ; la tour la trouvera par sa recherche (ci-dessous).
 - La carte se réveille 0,5 s avant son créneau (temps de démarrage), émet, garde la radio en réception
-  1 s pour l'accusé, puis passe au LoRaWAN.
+  1,5 s pour l'accusé, puis passe au LoRaWAN.
 - Dérive : l'horloge de veille d'un ESP32 dérive de l'ordre de 1 % au pire ; la carte mesure l'écart
   constaté à chaque accusé et corrige sa durée de veille suivante (compensation apprise). La tour garde
   une marge de **± (2 s + 1 % de la période)**, soit ± 11 s pour 15 min, réduite quand la carte est
@@ -164,8 +165,7 @@ réduite et la confirmation sur la tour empêchent l'ajout d'un appareil étrang
 capteur (appui de 10 s sur son bouton) : il oublie sa clé et redevient non appairé ; côté tour,
 « oublier la carte » depuis le téléphone.
 
-Les cartes avec Bluetooth (V3…) peuvent utiliser le même appairage radio, ou recevoir la clé
-réseau par Bluetooth comme aujourd'hui.
+Toutes les cartes, y compris celles qui ont le Bluetooth (V3), utilisent cet appairage par bouton.
 
 ### Retrouver une carte perdue (geste « deux boutons »)
 
@@ -198,6 +198,33 @@ retrouver.
 Pour les capteurs sans LoRaWAN : la tour reprend leurs relevés dans sa propre trame TTN (port dédié, un
 bloc par carte) ou les publie en Wi-Fi avec l'historique. Le budget TTN de la tour (30 s/jour) limite
 le nombre de capteurs relayés ; à évaluer quand le premier capteur simple existera.
+
+## Mise en œuvre (firmware 0.13.0)
+
+- Module `Locale.h/.cpp` ; la radio est partagée avec le LoRaWAN par `Lora::radioPrete()`.
+- **Capteur (V3)** : trame relevé après chaque relevé enregistré (avant le LoRaWAN), 1,5 s d'écoute de
+  l'accusé, heure recalée. Non appairé : demandes d'appairage toutes les 10 s pendant 2 min après la
+  mise sous tension ou un appui sur le bouton PRG. Appui de 10 s sur PRG : oubli de la clé.
+- **Tour** : écoute continue (constante `TOUR_ECOUTE_CONTINUE`, y compris en veille légère, réveil par
+  DIO1) ; accusé avec l'heure ; dernière trame de chaque carte gardée en mémoire et publiée dans l'état
+  Bluetooth (`locale.cartes`) ; le bandeau de l'écran affiche le nombre de cartes et les événements.
+  Appui sur USER : ouvre la recherche (2 min) ou accepte la carte qui demande l'appairage.
+- Commandes Bluetooth : `{"cmd":"locale_chercher"}` (tour, comme USER), `{"cmd":"locale_oublier"}`
+  (capteur : oublie la clé ; tour : oublie les cartes).
+- Pas encore : créneaux et automate (la tour écoute en permanence, ~5 mA), journal `/distants.bin`,
+  page « état des cartes », dernier message, réglages joints à l'accusé, annonce (type 3), masque des
+  grandeurs dans la demande d'appairage.
+
+### Essai sur le bureau
+
+1. Téléverser 0.13.0 sur la tour et sur la V3.
+2. Tour : appui sur USER → bandeau « Recherche de cartes (2 min) ».
+3. V3 : appui sur PRG (ou mise sous tension) → elle envoie ses demandes ; la tour affiche
+   « Nouvelle carte xxxxxx : USER pour l'ajouter ».
+4. Tour : appui sur USER → au plus 10 s plus tard, « Carte xxxxxx ajoutée » ; la V3 écrit
+   « Liaison locale : appairée au réseau … ».
+5. À chaque relevé de la V3 : « relevé n°… acquitté par la tour » côté V3, « relevé n°… de xxxxxx »
+   côté tour ; le bandeau affiche « 1 carte ».
 
 ## Étapes de réalisation
 

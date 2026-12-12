@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.12.1 — dernière modification : 2026-12-11
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -44,6 +44,7 @@
 #include "Capteurs.h"
 #include "Reseau.h"
 #include "Releves.h"
+#include "Locale.h"
 
 Reglages reglages;
 Ecran ecran;
@@ -53,6 +54,19 @@ Capteurs capteurs;
 Reseau reseau;
 Releves releves;
 Lora lora;
+LiaisonLocale locale;             // liaison radio directe capteurs ↔ tour (docs/liaison-locale.md)
+#if CARTE_TOUR
+// Étape 3 de la liaison locale : la tour écoute en continu, y compris en veille légère (~5 mA de
+// plus). Les créneaux d'écoute (étape 4) ménageront la batterie ; sans LiPo, c'est sans importance.
+constexpr bool TOUR_ECOUTE_CONTINUE = true;
+constexpr uint8_t BROCHE_DIO1 = 14;
+void actionUserTour();
+String evenementTour;             // message de la liaison locale affiché dans le bandeau
+uint32_t evenementMs = 0;
+#else
+bool appairageActif = false;      // capteur non appairé : demandes d'appairage pendant 2 min
+uint32_t appairageDebutMs = 0, derniereDemandeMs = 0;
+#endif
 
 String idCarte;                   // n° de série (adresse MAC), ex. "34B7DA5C1E20"
 String devEui;                    // identifiant LoRaWAN (V3)
@@ -133,6 +147,9 @@ void enregistrerReleve() {
   if (ok && !r.horodatage && nbSansHeure < 16) sansHeure[nbSansHeure++] = { index, dernierReleveMs };
   journalf("Relevé n°%lu %s (%u à publier)\n", (unsigned long)r.numero, ok ? "enregistré" : "NON enregistré",
                 releves.aPublier());
+#if !CARTE_TOUR
+  if (ok && CARTE_LORA && locale.appairee()) locale.envoyerReleve(r);   // vers la tour, avant le LoRaWAN
+#endif
 }
 
 // Nom annoncé en Bluetooth : celui de la carte, sinon le modèle
@@ -229,6 +246,7 @@ bool enCycleRapide = false;             // réveil éclair sur batterie (relevé
 void publierLora() {
 #if CARTE_TOUR
   secondesSansLora = 0;
+  struct Reecoute { ~Reecoute() { if (TOUR_ECOUTE_CONTINUE) locale.ecouter(); } } reecoute;   // le LoRaWAN a pris la radio
 #endif
   if (!CARTE_LORA) return;
   demarrerLora();
@@ -463,6 +481,25 @@ String etatJson() {
   ajouterMesures(doc);
   // Identification et administration
   doc[CLE_CARTE]      = CARTE_NOM;
+  {                                                  // liaison locale (docs/liaison-locale.md)
+    JsonObject loc = doc["locale"].to<JsonObject>();
+    loc["appairee"] = locale.appairee();
+    if (locale.appairee()) { char r[5]; snprintf(r, sizeof r, "%04X", locale.reseau()); loc["reseau"] = r; }
+#if CARTE_TOUR
+    JsonArray cs = loc["cartes"].to<JsonArray>();
+    for (uint8_t i = 0; i < locale.nbCartes(); i++) {
+      const CarteDistante& c = locale.carte(i);
+      JsonObject o = cs.add<JsonObject>();
+      o["carte"] = c.nom();
+      if (!c.vue) continue;
+      o["age_s"]  = (millis() - c.recuMs) / 1000;
+      o["rssi"]   = c.rssi;
+      o["releve"] = c.releve;
+      JsonObject v = o["valeurs"].to<JsonObject>();
+      for (uint8_t k = 0; k < c.nb; k++) v[cleDeVoie(c.voies[k])] = c.valeurs[k] / echelleGrandeur(grandeurDeVoie(c.voies[k]));
+    }
+#endif
+  }
   doc[CLE_ID]         = idCarte;
   if (CARTE_LORA) doc[CLE_DEVEUI] = devEui;
   doc["lora_dispo"]   = CARTE_LORA;
@@ -609,6 +646,10 @@ void traiterCommande(const String& ligne) {
     if (reglages.loraActif()) publierLora();         // quelques secondes si la carte doit d'abord joindre TTN
   }
   else if (cmd == "effacer_nom") reglages.effacerNom();
+  else if (cmd == "locale_oublier") locale.oublier();   // capteur : clé réseau ; tour : cartes appairées
+#if CARTE_TOUR
+  else if (cmd == "locale_chercher") actionUserTour();   // comme un appui sur USER
+#endif
   else if (cmd == "effacer_releves") { releves.effacer(); nbSansHeure = 0; }
   if (nomBluetooth() != nomAvant) ble.renommer(nomBluetooth());
 
@@ -646,6 +687,8 @@ void remplirVueTour(VueTour& v) {
   } else {
     e += "USB";
   }
+  if (locale.nbCartes()) e = String(locale.nbCartes()) + (locale.nbCartes() > 1 ? " cartes · " : " carte · ") + e;
+  if (evenementTour.length() && millis() - evenementMs < LOC_FENETRE_APPAIRAGE_MS) e = evenementTour;
   v.etat = e;
   v.heureValide = Horloge::valide();
   v.heureLocale = Horloge::epoch() + (time_t)reglages.fuseauMin() * 60;
@@ -818,6 +861,20 @@ static void minuteTour(uint32_t ecouleS) {
   rafraichirTour(true);
 }
 
+// Bouton USER de la tour : accepte la carte qui demande l'appairage, sinon ouvre la recherche
+void actionUserTour() {
+  String nom;
+  if (locale.candidat(nom)) {
+    locale.accepterCandidat();
+    evenementTour = "Carte " + nom + " acceptée, appairage…";
+  } else {
+    locale.ouvrirAppairage();
+    evenementTour = "Recherche de cartes (2 min)";
+  }
+  evenementMs = millis();
+  rafraichirTour(true);
+}
+
 // Veille de la tour. Veille LÉGÈRE plutôt que profonde : le bouton USER (GPIO 45) n'est pas une
 // broche RTC et ne pourrait pas réveiller une veille profonde. La mémoire est gardée, chaque minute
 // coûte donc moins (pas de redémarrage) ; la consommation en veille est un peu plus forte (~0,3 mA).
@@ -826,16 +883,22 @@ void veilleTour() {
   ble.arreter();
   reseau.arreter();
   allumerLed(false);
+  if (TOUR_ECOUTE_CONTINUE && !locale.ecoute()) locale.ecouter();
   for (;;) {
+    bool ecoute = TOUR_ECOUTE_CONTINUE && locale.ecoute();
     uint32_t duree = secondesJusquaMinute();
-    journalf("Veille légère pour %lu s\n", (unsigned long)duree);
+    journalf("Veille légère pour %lu s%s\n", (unsigned long)duree, ecoute ? " (radio à l'écoute)" : "");
     Serial.flush();
     lora.sauverSession();
-    lora.couper();                                   // radio coupée : réinitialisée au prochain envoi
-    ecran.eteindre();                                // AHT20, radio et audio coupés, e-paper en sommeil
+    if (!ecoute) lora.couper();                      // radio coupée : réinitialisée au prochain envoi
+    ecran.eteindre(ecoute);                          // AHT20 et audio coupés (radio aussi sans écoute)
     esp_sleep_enable_timer_wakeup((uint64_t)duree * 1000000ULL);
     gpio_wakeup_enable((gpio_num_t)BROCHE_BOUTON, GPIO_INTR_LOW_LEVEL);
     gpio_wakeup_enable((gpio_num_t)BROCHE_BOUTON2, GPIO_INTR_LOW_LEVEL);
+    if (ecoute) {
+      locale.suspendre();                            // pas d'interruption DIO1 pendant la veille
+      gpio_wakeup_enable((gpio_num_t)BROCHE_DIO1, GPIO_INTR_HIGH_LEVEL);   // trame reçue
+    }
     esp_sleep_enable_gpio_wakeup();
     uint32_t avant = millis();
     esp_light_sleep_start();
@@ -845,7 +908,25 @@ void veilleTour() {
     gpio_wakeup_disable((gpio_num_t)BROCHE_BOUTON2);
     pinMode(BROCHE_BOUTON, INPUT_PULLUP);
     pinMode(BROCHE_BOUTON2, INPUT_PULLUP);
+    if (ecoute) {
+      gpio_wakeup_disable((gpio_num_t)BROCHE_DIO1);
+      locale.reprendre();
+    }
     uint32_t ecouleS = (millis() - avant + 500) / 1000;   // millis() continue pendant la veille légère
+    bool bouton = digitalRead(BROCHE_BOUTON) == LOW || digitalRead(BROCHE_BOUTON2) == LOW;
+    if (ecoute && cause == ESP_SLEEP_WAKEUP_GPIO && !bouton) {   // trame de la liaison locale
+      secondesSansReleve += ecouleS;
+      secondesSansLora += ecouleS;
+      locale.traiter();
+      String ev = locale.evenement();
+      if (ev.length()) {                             // demande d'appairage, carte ajoutée : à l'écran
+        evenementTour = ev;
+        evenementMs = millis();
+        ecran.demarrer(false);
+        rafraichirTour(true);
+      }
+      continue;
+    }
 
     uint8_t sda = reglages.capteursSda(), scl = reglages.capteursScl();
     ecran.demarrer(false);                           // réalimente l'AHT20 et réveille l'e-paper
@@ -855,6 +936,7 @@ void veilleTour() {
       continue;
     }
     journalln("Réveil par bouton : Bluetooth");      // USER ou BOOT
+    if (digitalRead(BROCHE_BOUTON2) == LOW) actionUserTour();
     secondesSansReleve += ecouleS;
     secondesSansLora += ecouleS;
     derniereActiviteMs = millis();
@@ -888,6 +970,48 @@ void reveillerEcran() {
   }
 }
 
+// ---------- Liaison locale (docs/liaison-locale.md) ----------
+
+void suivreLiaisonLocale() {
+#if CARTE_TOUR
+  static bool userAvant = false;                     // front d'appui sur USER
+  bool user = digitalRead(BROCHE_BOUTON2) == LOW;
+  if (user && !userAvant) actionUserTour();
+  userAvant = user;
+  if (locale.traiter()) {
+    String ev = locale.evenement();
+    if (ev.length()) { evenementTour = ev; evenementMs = millis(); rafraichirTour(true); }
+  }
+#else
+  if (!CARTE_LORA) return;
+  // Appui long (10 s) sur le bouton : la carte oublie sa clé réseau et redemande l'appairage ;
+  // appui court sur une carte non appairée : nouvelle période de demandes
+  static uint32_t appuiMs = 0;
+  static bool oubliFait = false;
+  if (digitalRead(BROCHE_BOUTON) == LOW) {
+    if (!appuiMs) {
+      appuiMs = millis();
+      if (!locale.appairee()) { appairageActif = true; appairageDebutMs = millis(); }
+    } else if (!oubliFait && millis() - appuiMs >= 10000) {
+      oubliFait = true;
+      locale.oublier();
+      appairageActif = true;
+      appairageDebutMs = millis();
+      derniereDemandeMs = 0;
+    }
+  } else {
+    appuiMs = 0;
+    oubliFait = false;
+  }
+  if (!appairageActif) return;
+  if (locale.appairee() || millis() - appairageDebutMs > LOC_FENETRE_APPAIRAGE_MS) { appairageActif = false; return; }
+  if (derniereDemandeMs && millis() - derniereDemandeMs < 10000) return;
+  derniereDemandeMs = millis();
+  derniereActiviteMs = millis();                     // reste éveillée pendant les demandes
+  locale.demanderAppairage();                        // ~1,6 s : émission puis écoute de la réponse
+#endif
+}
+
 // ---------- Programme ----------
 
 void setup() {
@@ -901,6 +1025,7 @@ void setup() {
   if (BROCHE_LED >= 0) pinMode(BROCHE_LED, OUTPUT);
   allumerLed(false);                                 // LED éteinte hors connexion Bluetooth
   reglages.charger();
+  locale.charger();
   if (!reglages.journal() && cause != ESP_SLEEP_WAKEUP_TIMER) Serial.println("Journal série désactivé (réactivable depuis le téléphone : Administration)");
   journalActif() = reglages.journal();
   journalf("CaravaneDemo %s — carte %s, n° %s, nom « %s »\n", FIRMWARE_VERSION, CARTE_NOM, idCarte.c_str(), reglages.nomAffiche().c_str());
@@ -914,6 +1039,9 @@ void setup() {
   bool busPartage = (sda == BROCHE_OLED_SDA && scl == BROCHE_OLED_SCL);
 
   if (cause == ESP_SLEEP_WAKEUP_TIMER && peutDormir()) cycleRapide(sda, scl, busPartage);   // ne revient pas
+#if !CARTE_TOUR
+  if (CARTE_LORA && !locale.appairee()) { appairageActif = true; appairageDebutMs = millis(); }
+#endif
 
   ecran.demarrer(busPartage);                        // allume Vext : écran et capteurs
   capteurs.demarrer(sda, scl, busPartage, &reglages.etalonnage());
@@ -933,6 +1061,9 @@ void setup() {
   enregistrerReleve();                               // un relevé à chaque démarrage
   rafraichirEcran();                                 // avant le LoRa : la connexion prend quelques secondes
   if (reglages.loraActif()) publierLora();
+#if CARTE_TOUR
+  if (TOUR_ECOUTE_CONTINUE) locale.ecouter();
+#endif
   derniereActiviteMs = millis();
   rafraichirEcran();
   journalln(etatJson());
@@ -944,6 +1075,7 @@ void loop() {
   allumerLed(ble.connecte());
 
   bool bouton = digitalRead(BROCHE_BOUTON) == LOW || (BROCHE_BOUTON2 >= 0 && digitalRead(BROCHE_BOUTON2) == LOW);
+  suivreLiaisonLocale();
   if (bouton || (ble.actif() && ble.activiteDepuisDernierAppel())) reveillerEcran();
 
   // À chaque connexion, on pousse l'état courant (le téléphone peut aussi le demander avec "{}").

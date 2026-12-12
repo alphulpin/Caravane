@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Identite.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-17
+// Identite.h — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -31,6 +31,9 @@ public:
     snprintf(t, sizeof(t), "%02X%02X%02XFFFE%02X%02X%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
     return t;
   }
+
+  // N° de série en octets (liaison locale)
+  static void octets(uint8_t m[6]) { octetsMac(m); }
 
 private:
   // ESP.getEfuseMac() range le premier octet de l'adresse dans les bits de poids faible.

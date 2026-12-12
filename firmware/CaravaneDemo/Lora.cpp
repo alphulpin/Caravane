@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.cpp — firmware CaravaneDemo, version 0.12.1 — dernière modification : 2026-12-11
+// Lora.cpp — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -38,6 +38,8 @@ void Lora::oublier(bool) {}
 bool Lora::connecter() { return false; }
 void Lora::demanderHeure() {}
 void Lora::lireHeure() {}
+void Lora::couper() {}
+SX1262* Lora::radioPrete() { return nullptr; }
 String Lora::texteEtat() const { return "absent (carte sans LoRa)"; }
 
 #else
@@ -57,6 +59,32 @@ static SX1262 radio = new Module(8, 14, 12, 13, spiLora);
 static SX1262 radio = new Module(8, 14, 12, 13);
 #endif
 static LoRaWANNode noeud(&radio, &EU868);
+static bool radioDemarree = false;
+
+SX1262* Lora::radioPrete() {
+  if (radioDemarree) return &radio;
+#if CARTE_TOUR
+  gpio_hold_dis((gpio_num_t)BROCHE_LORA_EN);         // maintenue à l'état bas pendant la veille
+  pinMode(BROCHE_LORA_EN, OUTPUT);
+  digitalWrite(BROCHE_LORA_EN, HIGH);                // alimente le module radio
+  delay(10);
+  spiLora.begin(9, 11, 10, 8);
+#else
+  SPI.begin(9, 11, 10, 8);
+#endif
+  int16_t e = radio.begin(868.0, 125.0, 9, 7, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, 14, 8, 1.8, false);
+  if (e != RADIOLIB_ERR_NONE) {
+    journalf("LoRa : radio introuvable (code %d)\n", e);
+    return nullptr;
+  }
+  radioDemarree = true;
+  return &radio;
+}
+
+void Lora::couper() {
+  _pret = false;
+  radioDemarree = false;
+}
 
 // Session LoRaWAN conservée pendant la veille profonde (la mémoire RTC n'est perdue qu'à la
 // coupure d'alimentation ou au téléversement)
@@ -96,21 +124,12 @@ bool Lora::demarrer(const String& devEuiHex, const String& joinEuiHex, const Str
     journalln("LoRa : AppKey absente ou invalide (à saisir depuis le téléphone)");
     return false;
   }
-#if CARTE_TOUR
-  gpio_hold_dis((gpio_num_t)BROCHE_LORA_EN);         // maintenue à l'état bas pendant la veille
-  pinMode(BROCHE_LORA_EN, OUTPUT);
-  digitalWrite(BROCHE_LORA_EN, HIGH);                // alimente le module radio
-  delay(10);
-  spiLora.begin(9, 11, 10, 8);
-#else
-  SPI.begin(9, 11, 10, 8);
-#endif
-  int16_t e = radio.begin(868.0, 125.0, 9, 7, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, 14, 8, 1.8, false);
-  if (e != RADIOLIB_ERR_NONE) {
-    journalf("LoRa : radio introuvable (code %d)\n", e);
-    _etat.code = e;
+  radioDemarree = false;                             // radio réinitialisée à chaque démarrage LoRaWAN
+  if (!radioPrete()) {
+    _etat.code = RADIOLIB_ERR_CHIP_NOT_FOUND;
     return false;
   }
+  int16_t e;
   // LoRaWAN 1.0.x : une seule clé (AppKey), nwkKey = NULL
   e = noeud.beginOTAA(hexVersU64(joinEuiHex), hexVersU64(devEuiHex), nullptr, appKey);
   if (e != RADIOLIB_ERR_NONE) {

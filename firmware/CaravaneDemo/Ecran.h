@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Ecran.h — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
+// Ecran.h — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -34,7 +34,9 @@ struct VueTour {
 class Ecran {
 public:
   void demarrer(bool busPartage);  // alimente l'AHT20 et prépare l'e-paper
-  void eteindre();                 // coupe l'AHT20 et les périphériques avant la veille profonde
+  // Coupe l'AHT20 et les périphériques avant la veille ; garderRadio : la radio reste alimentée
+  // (écoute de la liaison locale pendant la veille légère)
+  void eteindre(bool garderRadio = false);
   void sommeil(bool actif) { _endormi = actif; }   // l'e-paper garde son image : rien à éteindre
   bool endormi() const { return _endormi; }
   // Interface des écrans OLED : sans effet sur l'e-paper (trop lent pour être redessiné chaque seconde)

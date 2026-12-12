@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// EcranTour.cpp — firmware CaravaneDemo, version 0.12.1 — dernière modification : 2026-12-11
+// EcranTour.cpp — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -50,14 +50,16 @@ void Ecran::demarrer(bool) {
   _demarre = true;
 }
 
-void Ecran::eteindre() {
+void Ecran::eteindre(bool garderRadio) {
   if (_demarre) epd.hibernate();                   // l'image reste affichée
   for (uint8_t b : BROCHES_VEILLE) {
+    if (garderRadio && b == BROCHE_LORA_EN) continue;   // radio alimentée : elle écoute
     pinMode(b, OUTPUT);
     digitalWrite(b, b == BROCHE_VEXT ? !VEXT_ACTIF : LOW);
     gpio_hold_en((gpio_num_t)b);                   // garde l'état pendant la veille profonde
   }
   gpio_deep_sleep_hold_en();
+  _demarre = false;                                // à redémarrer avant le prochain dessin
 }
 
 // ---------- Dessin ----------
