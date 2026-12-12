@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// EcranTour.cpp — firmware CaravaneDemo, version 0.14.0 — dernière modification : 2026-12-12
+// EcranTour.cpp — firmware CaravaneDemo, version 0.15.1 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -423,8 +423,22 @@ static void dessiner(const VueTour& v) {
   }
 }
 
+// Rémanence du bandeau (texte blanc sur noir, change souvent) : quand son texte change, la bande
+// passe en blanc puis en noir (deux rafraîchissements partiels limités à la bande) avant d'être redessinée
+static void nettoyerBandeau() {
+  epd.setPartialWindow(0, 0, epd.width(), 24);
+  for (uint16_t c : {GxEPD_WHITE, GxEPD_BLACK}) {
+    epd.firstPage();
+    do { epd.fillScreen(c); } while (epd.nextPage());
+  }
+}
+
 void Ecran::afficherTour(const VueTour& v, bool complet) {
   if (!_demarre) return;
+  static String bandeauAffiche;                      // texte du bandeau à l'écran
+  String texteBandeau = v.titre + "|" + v.etat;
+  if (!complet && epdInitialise && texteBandeau != bandeauAffiche) nettoyerBandeau();
+  bandeauAffiche = texteBandeau;
   if (complet || !epdInitialise) epd.setFullWindow();
   else epd.setPartialWindow(0, 0, epd.width(), epd.height());
   epd.firstPage();
