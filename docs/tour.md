@@ -50,6 +50,26 @@ RockBase NM-EPD-420-BW : ESP32-S3R8 (16 Mo flash, PSRAM octale), e-paper GYE042A
 - Bandeau : nom de la carte, Bluetooth, Wi-Fi, LoRa (« LoRa sans clé » tant que l'AppKey manque), tension et charge de la LiPo (« USB » sans batterie).
 - Radio : le module HT-RA62 (SX1262) est piloté comme celui de la V3 (TCXO 1,8 V) sur son propre bus HSPI, alimenté par GPIO 47 seulement pendant l'envoi. À confirmer sur la carte : si la jonction échoue, vérifier le TCXO du module.
 
+## Pages de l'écran (0.14.0)
+
+Maquette : canevas « Tour de contrôle caravane », rangée « Proposition du 12/12 ».
+
+| Page | Contenu |
+|---|---|
+| 1 Accueil | heure, température et humidité de la tour ; histogramme 24 h : barres de température de la tour + courbe de **pression** d'une carte (celle choisie depuis le téléphone, sinon la première qui en mesure ; sans pression reçue depuis 2 h : humidité de la tour) |
+| 2 Cartes | les deux premières cartes appairées côte à côte : température, humidité, pression, courbe 24 h |
+| 3 État des cartes | une ligne par carte : alimentation, signal, suivi (reçue, retard, absente), dernier contact |
+| 4… | une page par carte : historiques 24 h empilés (température, pression, humidité) avec leur tuile en face |
+
+- **USER, appui court** : page suivante (ou acceptation d'une carte qui demande l'appairage).
+- **USER, appui de 3 s** : recherche de nouvelles cartes pendant 2 min.
+- Sans appui pendant 2 min : retour à l'accueil.
+- Les historiques des cartes viennent du journal `/distants.bin` de la tour (1536 relevés, en flash).
+
+Réglages par Bluetooth (en attendant leur place dans le client web) :
+`{"cmd":"locale_nom","carte":"3B2F28","nom":"Chambre"}`, `{"cmd":"locale_pression","carte":"Chambre"}`
+(`"carte":""` = choix automatique), `{"cmd":"page"}` (page suivante).
+
 ## Batterie
 
 - LiPo 1 cellule, connecteur 2 points au pas de 1,25 mm. **Polarité : BAT+ côté pastille ronde (repère CN2), GND de l'autre côté** — vérifier au multimètre, beaucoup de batteries du commerce sont câblées à l'inverse.

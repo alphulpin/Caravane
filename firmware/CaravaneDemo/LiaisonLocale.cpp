@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonLocale.cpp — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
+// LiaisonLocale.cpp — firmware CaravaneDemo, version 0.14.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -28,6 +28,11 @@ bool LiaisonLocale::appairageOuvert() const { return false; }
 bool LiaisonLocale::candidat(String&) const { return false; }
 void LiaisonLocale::accepterCandidat() {}
 String LiaisonLocale::evenement() { return String(); }
+size_t LiaisonLocale::historique(uint8_t, uint32_t, Releve*, size_t) { return 0; }
+int8_t LiaisonLocale::chercherNom(const String&) const { return -1; }
+bool LiaisonLocale::nommer(uint8_t, const String&) { return false; }
+bool LiaisonLocale::choisirPression(int8_t) { return false; }
+void LiaisonLocale::restaurer() {}
 
 #else
 
@@ -184,6 +189,11 @@ void LiaisonLocale::charger() {
     memcpy(_cartes[_nb].serie, liste + i, 6);
     _nb++;
   }
+  char noms[LOC_CARTES_MAX * 13] = {};
+  nvs.getBytes("noms", noms, sizeof noms);
+  for (uint8_t i = 0; i < _nb; i++) { memcpy(_cartes[i].libelle, noms + 13 * i, 12); _cartes[i].libelle[12] = 0; }
+  _pression = nvs.getChar("pression", -1);
+  if (_pression >= _nb) _pression = -1;
 #endif
   nvs.end();
 #if CARTE_TOUR
@@ -206,7 +216,10 @@ void LiaisonLocale::oublier() {
   nvs.begin("locale", false);
 #if CARTE_TOUR
   nvs.remove("cartes");
+  nvs.remove("noms");
+  nvs.remove("pression");
   _nb = 0;
+  _pression = -1;
   journalln("Liaison locale : cartes oubliées");
 #else
   nvs.remove("cle");
@@ -329,6 +342,7 @@ bool LiaisonLocale::demanderAppairage() {
 
 void LiaisonLocale::ecouter() {
   if (!CARTE_TOUR) return;
+  if (!_journal.pret() && _journal.demarrer()) restaurer();   // premier appel : LittleFS est monté
   bool avant = _ecoute;
   _ecoute = false;
   if (!configurerRadio(PUISSANCE)) return;
@@ -381,6 +395,28 @@ void LiaisonLocale::accepterCandidat() {
   journalln("Liaison locale : carte acceptée, attente de sa prochaine demande");
 }
 
+// Dernières valeurs de chaque carte appairée, relues du journal (après un redémarrage de la tour)
+void LiaisonLocale::restaurer() {
+  for (uint8_t i = 0; i < _nb; i++) {
+    CarteDistante& c = _cartes[i];
+    Releve r;
+    if (!_journal.dernier(c.numero(), r)) continue;
+    c.vue = true;
+    c.recuLe = r.horodatage;
+    c.recuMs = 0;
+    c.releve = r.numero;
+    c.etat = r.secteur() ? 0x01 : 0;
+    c.nb = min<uint8_t>(r.nb, LOC_VOIES_MAX);
+    memcpy(c.voies, r.voies, c.nb);
+    memcpy(c.valeurs, r.valeurs, c.nb * sizeof(int16_t));
+  }
+}
+
+size_t LiaisonLocale::historique(uint8_t i, uint32_t depuis, Releve* sortie, size_t max) {
+  if (i >= _nb) return 0;
+  return _journal.historique(_cartes[i].numero(), depuis, sortie, max);
+}
+
 String LiaisonLocale::evenement() {
   String e = _evenement;
   _evenement = "";
@@ -399,11 +435,38 @@ int8_t LiaisonLocale::chercherNumero(uint16_t numero) const {
 
 void LiaisonLocale::enregistrerCartes() {
   uint8_t liste[LOC_CARTES_MAX * 6];
-  for (uint8_t i = 0; i < _nb; i++) memcpy(liste + 6 * i, _cartes[i].serie, 6);
+  char noms[LOC_CARTES_MAX * 13] = {};
+  for (uint8_t i = 0; i < _nb; i++) {
+    memcpy(liste + 6 * i, _cartes[i].serie, 6);
+    memcpy(noms + 13 * i, _cartes[i].libelle, 13);
+  }
   Preferences nvs;
   nvs.begin("locale", false);
   nvs.putBytes("cartes", liste, 6 * _nb);
+  nvs.putBytes("noms", noms, 13 * _nb);
+  nvs.putChar("pression", _pression);
   nvs.end();
+}
+
+int8_t LiaisonLocale::chercherNom(const String& nom) const {
+  for (uint8_t i = 0; i < _nb; i++)
+    if (nom.equalsIgnoreCase(_cartes[i].nom()) || (_cartes[i].libelle[0] && nom.equalsIgnoreCase(_cartes[i].libelle))) return i;
+  return -1;
+}
+
+bool LiaisonLocale::nommer(uint8_t i, const String& libelle) {
+  if (i >= _nb) return false;
+  strlcpy(_cartes[i].libelle, libelle.c_str(), sizeof _cartes[i].libelle);
+  enregistrerCartes();
+  journalf("Liaison locale : carte %s nommée « %s »\n", _cartes[i].nom().c_str(), _cartes[i].libelle);
+  return true;
+}
+
+bool LiaisonLocale::choisirPression(int8_t i) {
+  if (i >= (int8_t)_nb) return false;
+  _pression = i < 0 ? -1 : i;
+  enregistrerCartes();
+  return true;
 }
 
 bool LiaisonLocale::traiter() {
@@ -472,6 +535,14 @@ void LiaisonLocale::repondreReleve(const uint8_t* t, size_t n, int16_t rssi, flo
   if (EN_TETE + 2 + 6 + 3 * (size_t)nb + SIGNATURE > n) nb = 0;
   c.nb = nb;
   for (uint8_t v = 0; v < nb; v++) { c.voies[v] = p[6 + 3 * v]; c.valeurs[v] = (int16_t)lu16(p + 7 + 3 * v); }
+  Releve r = {};                                   // dans le journal de la tour (historiques)
+  r.numero = c.releve;
+  r.horodatage = heure;
+  r.drapeaux = (c.etat & 0x01) ? Releve::SECTEUR : 0;
+  r.nb = nb;
+  memcpy(r.voies, c.voies, nb);
+  memcpy(r.valeurs, c.valeurs, nb * sizeof(int16_t));
+  _journal.ajouter(numero, r);
   journalf("Liaison locale : relevé n°%lu de %s (%d dBm, SNR %.1f, %u valeurs)\n",
            (unsigned long)c.releve, c.nom().c_str(), rssi, snr, nb);
 }
@@ -487,7 +558,7 @@ void LiaisonLocale::repondreAppairage(const uint8_t* t, size_t n) {
       _candidatMs = millis();
       String nom;
       candidat(nom);
-      _evenement = "Nouvelle carte " + nom + " : USER pour l'ajouter";
+      _evenement = "Nouvelle carte " + nom + " : appui sur USER pour l'ajouter";
       journalf("Liaison locale : demande d'appairage de %s (appuyez sur USER pour l'accepter)\n", nom.c_str());
     }
     return;

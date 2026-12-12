@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonLocale.h — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
+// LiaisonLocale.h — firmware CaravaneDemo, version 0.14.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -16,8 +16,7 @@
 // (Ne pas nommer ce fichier « Locale.h » : sous Windows, il masquerait <locale.h> du système.)
 #include <Arduino.h>
 #include "Config.h"
-
-struct Releve;
+#include "JournalDistant.h"
 
 constexpr uint8_t LOC_CARTES_MAX = 8;
 constexpr uint8_t LOC_VOIES_MAX = 12;
@@ -38,8 +37,10 @@ struct CarteDistante {
   uint8_t nb = 0;
   uint8_t voies[LOC_VOIES_MAX] = {};
   int16_t valeurs[LOC_VOIES_MAX] = {};
+  char libelle[13] = {};            // nom donné depuis le téléphone (« Chambre »), vide = n° de série
   uint16_t numero() const { return serie[4] << 8 | serie[5]; }
   String nom() const;               // « 84A5B4 » : 3 derniers octets du n° de série
+  String affiche() const { return libelle[0] ? String(libelle) : nom(); }
 };
 
 class LiaisonLocale {
@@ -69,6 +70,14 @@ public:
   uint8_t nbCartes() const { return _nb; }
   const CarteDistante& carte(uint8_t i) const { return _cartes[i]; }
   String evenement();               // dernier événement à afficher (« carte 84A5B4 ajoutée »), puis vide
+  // Historique d'une carte (relevés reçus depuis l'epoch « depuis »), du plus ancien au plus récent
+  size_t historique(uint8_t i, uint32_t depuis, Releve* sortie, size_t max);
+  JournalDistant& journal() { return _journal; }
+  // Réglages de la tour, depuis le téléphone (gardés en flash)
+  int8_t chercherNom(const String& nom) const;     // par n° (« 3B2F28 ») ou par libellé ; -1 si inconnue
+  bool nommer(uint8_t i, const String& libelle);
+  bool choisirPression(int8_t i);                  // carte dont la pression va sur l'accueil ; -1 = automatique
+  int8_t cartePression() const { return _pression; }
 
 private:
   bool configurerRadio(int8_t puissance);
@@ -92,5 +101,8 @@ private:
   uint32_t _candidatMs = 0;
   String _evenement;
   CarteDistante _cartes[LOC_CARTES_MAX];
+  JournalDistant _journal;          // tour : relevés reçus, en flash
+  int8_t _pression = -1;
+  void restaurer();                 // tour : dernières valeurs de chaque carte, relues du journal
   uint8_t _nb = 0;
 };

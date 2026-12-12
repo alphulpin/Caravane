@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.14.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -60,7 +60,11 @@ LiaisonLocale locale;             // liaison radio directe capteurs ↔ tour (do
 // plus). Les créneaux d'écoute (étape 4) ménageront la batterie ; sans LiPo, c'est sans importance.
 constexpr bool TOUR_ECOUTE_CONTINUE = true;
 constexpr uint8_t BROCHE_DIO1 = 14;
-void actionUserTour();
+void actionUserTour(bool dessiner = true);
+void rafraichirTour(bool forcer);
+void pageSuivante(bool dessiner = true);
+void appuiCourtTour(bool dessiner = true);
+bool userIgnore = false;          // appui déjà traité au réveil : attendre qu'il soit relâché
 String evenementTour;             // message de la liaison locale affiché dans le bandeau
 uint32_t evenementMs = 0;
 #else
@@ -491,8 +495,10 @@ String etatJson() {
       const CarteDistante& c = locale.carte(i);
       JsonObject o = cs.add<JsonObject>();
       o["carte"] = c.nom();
+      if (c.libelle[0]) o["nom"] = c.libelle;
+      o["pression"] = (locale.cartePression() == i);
       if (!c.vue) continue;
-      o["age_s"]  = (millis() - c.recuMs) / 1000;
+      o["age_s"]  = (c.recuLe && Horloge::valide()) ? (uint32_t)Horloge::epoch() - c.recuLe : (millis() - c.recuMs) / 1000;
       o["rssi"]   = c.rssi;
       o["releve"] = c.releve;
       JsonObject v = o["valeurs"].to<JsonObject>();
@@ -648,7 +654,16 @@ void traiterCommande(const String& ligne) {
   else if (cmd == "effacer_nom") reglages.effacerNom();
   else if (cmd == "locale_oublier") locale.oublier();   // capteur : clé réseau ; tour : cartes appairées
 #if CARTE_TOUR
-  else if (cmd == "locale_chercher") actionUserTour();   // comme un appui sur USER
+  else if (cmd == "locale_chercher") actionUserTour();   // comme un appui long sur USER
+  else if (cmd == "locale_nom") {                    // {"cmd":"locale_nom","carte":"3B2F28","nom":"Chambre"}
+    int8_t i = locale.chercherNom(doc["carte"] | "");
+    if (i >= 0) locale.nommer(i, doc["nom"] | "");
+  }
+  else if (cmd == "locale_pression") {               // {"cmd":"locale_pression","carte":"Chambre"} ; "" = auto
+    String c = doc["carte"] | "";
+    locale.choisirPression(c.length() ? locale.chercherNom(c) : -1);
+  }
+  else if (cmd == "page") pageSuivante();            // comme un appui court sur USER
 #endif
   else if (cmd == "effacer_releves") { releves.effacer(); nbSansHeure = 0; }
   if (nomBluetooth() != nomAvant) ble.renommer(nomBluetooth());
@@ -672,53 +687,222 @@ static int pourcentLipo(uint16_t mv) {
   return (mv - 3300) * 100 / 850;
 }
 
-// Prépare ce que l'écran de la tour affiche : mesures en cours, historique 24 h tiré du journal
-void remplirVueTour(VueTour& v) {
-  v.titre = reglages.nom().length() ? reglages.nom() : String("TOUR DE CONTRÔLE");
-  String e;
-  if (ble.connecte()) e = "BT · ";
-  else if (ble.actif()) e = "bt · ";
-  if (reglages.wifiActif()) e += reseau.connecte() ? "Wi-Fi · " : "Wi-Fi? · ";
-  if (reglages.loraActif()) e += reglages.loraPret() ? "LoRa · " : "LoRa sans clé · ";
-  if (vbatMv >= 2500 && vbatMv <= 4500) {
-    char b[24];
-    snprintf(b, sizeof b, "LiPo %u,%02u V · %d %%", vbatMv / 1000, (vbatMv % 1000) / 10, pourcentLipo(vbatMv));
-    e += b;
-  } else {
-    e += "USB";
-  }
-  if (locale.nbCartes()) e = String(locale.nbCartes()) + (locale.nbCartes() > 1 ? " cartes · " : " carte · ") + e;
-  if (evenementTour.length() && millis() - evenementMs < LOC_FENETRE_APPAIRAGE_MS) e = evenementTour;
-  v.etat = e;
-  v.heureValide = Horloge::valide();
-  v.heureLocale = Horloge::epoch() + (time_t)reglages.fuseauMin() * 60;
-  char o[32];
-  int16_t tz = reglages.fuseauMin();
-  snprintf(o, sizeof o, "heure locale UTC%+d%s", tz / 60, tz % 60 ? ":30" : "");
-  v.origineHeure = o;
-  v.temp = capteurs.principale(G_TEMP);
-  v.hum  = capteurs.principale(G_HUM);
-  static Releve tampon[160];                         // 160 relevés : 24 h même à 10 min d'intervalle
-  size_t n = releves.recents(tampon, 160);
-  uint32_t maintenant = (uint32_t)Horloge::epoch();
-  if (!v.heureValide) {
-    // Heure perdue (coupure d'alimentation) : l'historique en flash reste affiché, calé sur le
-    // dernier relevé daté, en attendant l'heure (réseau LoRa ou téléphone)
-    maintenant = 0;
-    for (size_t i = 0; i < n; i++) maintenant = max(maintenant, tampon[i].horodatage);
-    if (!maintenant) return;
-  }
+// ---------- Pages de la tour (maquette du 12/12) ----------
+// 0 accueil (la tour), 1 deux premières cartes, 2 état des cartes, 3… une page par carte.
+// USER court : page suivante ; USER 3 s : recherche d'une carte ; 2 min sans appui : retour à l'accueil.
+uint8_t pageTour = 0;
+uint32_t dernierAppuiMs = 0;
+constexpr uint32_t RETOUR_ACCUEIL_MS = 120000;
+uint8_t nbPagesTour() { return 3 + locale.nbCartes(); }
+
+// Historique 24 h d'une grandeur (voie principale) à partir de relevés horodatés
+static void remplirHistorique(const Releve* t, size_t n, uint32_t maintenant, uint8_t g, Historique& h) {
   for (size_t i = 0; i < n; i++) {
-    const Releve& r = tampon[i];
+    const Releve& r = t[i];
     if (!r.horodatage || r.horodatage > maintenant || maintenant - r.horodatage >= 24UL * 3600) continue;
     int creneau = VUE_POINTS - 1 - (int)((maintenant - r.horodatage) / (15 * 60));
-    for (uint8_t k = 0; k < r.nb && k < RELEVE_VOIES_MAX; k++) {
-      if (r.voies[k] & 0x80) continue;               // capteur secondaire : on garde le principal
-      uint8_t g = grandeurDeVoie(r.voies[k]);
-      if (g == G_TEMP) v.histT[creneau] = r.valeurs[k];   // dixièmes, comme l'écran
-      if (g == G_HUM)  v.histH[creneau] = r.valeurs[k];
-    }
+    for (uint8_t k = 0; k < r.nb && k < RELEVE_VOIES_MAX; k++)
+      if (!(r.voies[k] & 0x80) && grandeurDeVoie(r.voies[k]) == g) h.v[creneau] = r.valeurs[k];
   }
+}
+
+static bool aDesDonnees(const Historique& h) {
+  for (uint8_t i = 0; i < VUE_POINTS; i++) if (h.v[i] != VUE_VIDE) return true;
+  return false;
+}
+
+// Dernière valeur d'une grandeur reçue d'une carte (voie principale), NAN si absente
+static float valeurCarte(const CarteDistante& c, uint8_t g) {
+  if (!c.vue) return NAN;
+  for (uint8_t k = 0; k < c.nb; k++)
+    if (!(c.voies[k] & 0x80) && grandeurDeVoie(c.voies[k]) == g) return c.valeurs[k] / echelleGrandeur(g);
+  return NAN;
+}
+
+// Âge de la dernière trame d'une carte, en secondes (UINT32_MAX : jamais reçue)
+static uint32_t ageCarte(const CarteDistante& c) {
+  if (!c.vue) return UINT32_MAX;
+  if (c.recuLe && Horloge::valide()) return (uint32_t)Horloge::epoch() - c.recuLe;
+  if (c.recuMs) return (millis() - c.recuMs) / 1000;
+  return UINT32_MAX;
+}
+
+static String ageTexte(uint32_t s) {
+  if (s == UINT32_MAX) return "jamais reçue";
+  if (s < 90) return "à l'instant";
+  if (s < 3600) return "il y a " + String((s + 30) / 60) + " min";
+  if (s < 48 * 3600) return "il y a " + String((s + 1800) / 3600) + " h";
+  return "il y a " + String(s / 86400) + " j";
+}
+
+static uint8_t barresSignal(int16_t rssi) {
+  if (rssi == 0) return 0;
+  return rssi > -70 ? 4 : rssi > -85 ? 3 : rssi > -100 ? 2 : 1;
+}
+
+// Instant de référence des historiques : maintenant, ou à défaut le relevé daté le plus récent
+static uint32_t maintenantVue() {
+  return Horloge::valide() ? (uint32_t)Horloge::epoch() : 0;
+}
+
+static Releve tamponVue[192];                        // relevés relus pour un historique
+
+static void remplirVueCarte(uint8_t i, VueCarte& vc) {
+  const CarteDistante& c = locale.carte(i);
+  vc.nom = c.affiche();
+  uint32_t age = ageCarte(c);
+  vc.info = ageTexte(age);
+  vc.liaison = c.vue ? String(c.rssi) + " dBm · relevé n°" + String(c.releve) : String("pas encore reçue");
+  vc.temp = valeurCarte(c, G_TEMP);
+  vc.hum = valeurCarte(c, G_HUM);
+  vc.press = valeurCarte(c, G_PRESS);
+  uint32_t maintenant = maintenantVue();
+  size_t n = locale.historique(i, maintenant ? maintenant - 24UL * 3600 : 0, tamponVue, 192);
+  if (!maintenant) for (size_t k = 0; k < n; k++) maintenant = max(maintenant, tamponVue[k].horodatage);
+  if (!maintenant) return;
+  remplirHistorique(tamponVue, n, maintenant, G_TEMP, vc.t);
+  remplirHistorique(tamponVue, n, maintenant, G_HUM, vc.h);
+  remplirHistorique(tamponVue, n, maintenant, G_PRESS, vc.p);
+}
+
+// Carte dont la pression va sur l'accueil : celle choisie depuis le téléphone, sinon la première qui
+// en mesure ; -1 si aucune n'a envoyé de pression depuis 2 h
+static bool pressionRecente(uint8_t i) {
+  const CarteDistante& c = locale.carte(i);
+  return !isnan(valeurCarte(c, G_PRESS)) && ageCarte(c) < 2 * 3600;
+}
+static int8_t cartePourPression() {
+  int8_t choix = locale.cartePression();
+  if (choix >= 0 && choix < (int8_t)locale.nbCartes() && pressionRecente(choix)) return choix;
+  for (uint8_t i = 0; i < locale.nbCartes(); i++) if (pressionRecente(i)) return i;
+  return -1;
+}
+
+static String heureCourte() {
+  if (!Horloge::valide()) return "--:--";
+  time_t t = Horloge::epoch() + (time_t)reglages.fuseauMin() * 60;
+  struct tm m;
+  gmtime_r(&t, &m);
+  char b[6];
+  snprintf(b, sizeof b, "%02d:%02d", m.tm_hour, m.tm_min);
+  return b;
+}
+
+static String majuscules(String s) { s.toUpperCase(); return s; }
+
+// Prépare la page affichée
+void remplirVueTour(VueTour& v) {
+  uint8_t pages = nbPagesTour();
+  if (pageTour >= pages) pageTour = 0;
+  if (pageTour && millis() - dernierAppuiMs > RETOUR_ACCUEIL_MS) pageTour = 0;
+  String numPage = String(pageTour + 1) + "/" + String(pages);
+  v.heureValide = Horloge::valide();
+  v.heureLocale = Horloge::epoch() + (time_t)reglages.fuseauMin() * 60;
+
+  if (pageTour == 0) {
+    v.page = PAGE_ACCUEIL;
+    v.titre = reglages.nom().length() ? reglages.nom() : String("TOUR DE CONTRÔLE");
+    String e;
+    if (ble.connecte()) e = "BT · ";
+    else if (ble.actif()) e = "bt · ";
+    if (reglages.wifiActif()) e += reseau.connecte() ? "Wi-Fi · " : "Wi-Fi? · ";
+    if (reglages.loraActif()) e += reglages.loraPret() ? "LoRa · " : "LoRa sans clé · ";
+    if (vbatMv >= 2500 && vbatMv <= 4500) {
+      char b[24];
+      snprintf(b, sizeof b, "LiPo %u,%02u V · %d %%", vbatMv / 1000, (vbatMv % 1000) / 10, pourcentLipo(vbatMv));
+      e += b;
+    } else {
+      e += "USB";
+    }
+    if (locale.nbCartes()) e = String(locale.nbCartes()) + (locale.nbCartes() > 1 ? " cartes · " : " carte · ") + e;
+    v.etat = e;
+    char o[32];
+    int16_t tz = reglages.fuseauMin();
+    snprintf(o, sizeof o, "heure locale UTC%+d%s", tz / 60, tz % 60 ? ":30" : "");
+    v.origineHeure = o;
+    v.temp = capteurs.principale(G_TEMP);
+    v.hum  = capteurs.principale(G_HUM);
+    size_t n = releves.recents(tamponVue, 192);
+    uint32_t maintenant = maintenantVue();
+    // Heure perdue (coupure) : l'historique en flash reste affiché, calé sur le dernier relevé daté
+    if (!maintenant) for (size_t i = 0; i < n; i++) maintenant = max(maintenant, tamponVue[i].horodatage);
+    if (maintenant) {
+      remplirHistorique(tamponVue, n, maintenant, G_TEMP, v.histT);
+      remplirHistorique(tamponVue, n, maintenant, G_HUM, v.histH);
+    }
+    int8_t ip = cartePourPression();
+    if (ip >= 0) {
+      remplirVueCarte(ip, v.cartes[0]);
+      if (aDesDonnees(v.cartes[0].p)) {
+        v.courbe = v.cartes[0].p;
+        v.courbePression = true;
+        v.courbeNom = "Pression · " + v.cartes[0].nom;
+      }
+    }
+    if (!v.courbePression) { v.courbe = v.histH; v.courbeNom = "Humidité"; }
+  } else if (pageTour == 1) {
+    v.page = PAGE_DISTANTS;
+    v.nbCartes = min<uint8_t>(locale.nbCartes(), 2);
+    for (uint8_t i = 0; i < v.nbCartes; i++) remplirVueCarte(i, v.cartes[i]);
+    v.titre = v.nbCartes ? majuscules(v.cartes[0].nom) + (v.nbCartes > 1 ? " · " + majuscules(v.cartes[1].nom) : String(""))
+                         : String("CARTES");
+    v.etat = heureCourte() + " · " + numPage;
+  } else if (pageTour == 2) {
+    v.page = PAGE_ETAT;
+    v.titre = "ÉTAT DES CARTES";
+    v.etat = heureCourte() + " · " + numPage;
+    LigneEtat& t = v.lignes[v.nbLignes++];            // la tour elle-même
+    t.nom = "Tour";
+    t.materiel = "NM-EPD-420";
+    bool lipo = vbatMv >= 2500 && vbatMv <= 4500;
+    t.alim = lipo ? String(vbatMv / 1000) + "," + String((vbatMv % 1000) / 100) + " V" : String("USB");
+    t.alimNote = lipo ? "LiPo " + String(pourcentLipo(vbatMv)) + " %" : String("");
+    const EtatLora& el = lora.etat();
+    t.barres = el.connecte ? barresSignal(el.rssi) : 0;
+    t.signalTxt = el.rssi ? String(el.rssi) : String("—");
+    t.suivi = el.connecte ? "LoRaWAN" : "hors TTN";
+    t.alerte = !el.connecte && reglages.loraActif();
+    t.dernier = el.quandMs ? ageTexte((millis() - el.quandMs) / 1000) : String("—");
+    for (uint8_t i = 0; i < locale.nbCartes() && v.nbLignes < 6; i++) {
+      const CarteDistante& c = locale.carte(i);
+      LigneEtat& l = v.lignes[v.nbLignes++];
+      l.nom = c.affiche();
+      l.materiel = c.nom();
+      float vb = valeurCarte(c, G_VBAT);
+      float v12 = valeurCarte(c, G_BAT12);
+      if (!isnan(v12)) { l.alim = String(v12 / 1000.0f, 1) + " V"; l.alimNote = "batterie 12 V"; }
+      else if (!isnan(vb)) { l.alim = String(vb / 1000.0f, 1) + " V"; l.alimNote = "LiPo"; }
+      else { l.alim = "—"; l.alimNote = (c.etat & 0x01) ? "secteur" : ""; }
+      l.alim.replace('.', ',');
+      l.barres = barresSignal(c.rssi);
+      l.signalTxt = c.vue ? String(c.rssi) : String("—");
+      uint32_t age = ageCarte(c);
+      uint32_t periode = reglages.veilleS();
+      if (age == UINT32_MAX) { l.suivi = "ATTENTE"; l.alerte = false; }
+      else if (age <= 2 * periode + 120) { l.suivi = "REÇUE"; l.alerte = false; }
+      else if (age <= 6UL * 3600) { l.suivi = "RETARD"; l.alerte = true; }
+      else { l.suivi = "ABSENTE"; l.alerte = true; }
+      l.dernier = ageTexte(age);
+    }
+    char r[40];
+    snprintf(r, sizeof r, "Réseau local %04X · 869,5 MHz", locale.reseau());
+    v.pied = r;
+  } else {
+    v.page = PAGE_CARTE;
+    uint8_t i = pageTour - 3;
+    v.nbCartes = 1;
+    remplirVueCarte(i, v.cartes[0]);
+    v.titre = majuscules(v.cartes[0].nom);
+    v.etat = "carte " + String(i + 1) + "/" + String(locale.nbCartes()) + " · " + numPage + " · USER ▶";
+  }
+  if (evenementTour.length() && millis() - evenementMs < LOC_FENETRE_APPAIRAGE_MS) v.etat = evenementTour;
+}
+
+void pageSuivante(bool dessiner) {
+  pageTour = (pageTour + 1) % nbPagesTour();
+  dernierAppuiMs = millis();
+  journalf("Écran : page %u/%u\n", pageTour + 1, nbPagesTour());
+  if (dessiner) rafraichirTour(true);
 }
 
 // Redessine l'écran quand la minute change (rafraîchissement complet au premier dessin de chaque
@@ -730,7 +914,8 @@ void rafraichirTour(bool forcer) {
   bool complet = derniereMinute < 0 ||
                  (Horloge::valide() && ((Horloge::epoch() + (time_t)reglages.fuseauMin() * 60) / 60) % 60 == 0);
   derniereMinute = minute;
-  VueTour v;
+  static VueTour v;                                  // ~2 Ko : hors de la pile
+  v = VueTour();
   remplirVueTour(v);
   ecran.afficherTour(v, complet);
 }
@@ -868,7 +1053,7 @@ static void minuteTour(uint32_t ecouleS) {
 }
 
 // Bouton USER de la tour : accepte la carte qui demande l'appairage, sinon ouvre la recherche
-void actionUserTour() {
+void actionUserTour(bool dessiner) {
   String nom;
   if (locale.candidat(nom)) {
     locale.accepterCandidat();
@@ -878,7 +1063,15 @@ void actionUserTour() {
     evenementTour = "Recherche de cartes (2 min)";
   }
   evenementMs = millis();
-  rafraichirTour(true);
+  dernierAppuiMs = millis();
+  if (dessiner) rafraichirTour(true);
+}
+
+// Appui court sur USER : accepte la carte qui demande l'appairage, sinon page suivante
+void appuiCourtTour(bool dessiner) {
+  String nom;
+  if (locale.candidat(nom)) actionUserTour(dessiner);
+  else pageSuivante(dessiner);
 }
 
 // Veille de la tour. Veille LÉGÈRE plutôt que profonde : le bouton USER (GPIO 45) n'est pas une
@@ -946,7 +1139,13 @@ void veilleTour() {
       continue;
     }
     journalln("Réveil par bouton : Bluetooth");      // USER ou BOOT
-    if (userPresse || digitalRead(BROCHE_BOUTON2) == LOW) actionUserTour();
+    if (userPresse || digitalRead(BROCHE_BOUTON2) == LOW) {
+      uint32_t t0 = millis();                        // durée de l'appui : court = page, 3 s = recherche
+      while (digitalRead(BROCHE_BOUTON2) == LOW && millis() - t0 < 3000) delay(10);
+      if (digitalRead(BROCHE_BOUTON2) == LOW) actionUserTour(false);
+      else appuiCourtTour(false);                    // dessiné juste après
+      userIgnore = true;                             // loop() ne retraite pas cet appui
+    }
     secondesSansReleve += ecouleS;
     secondesSansLora += ecouleS;
     derniereActiviteMs = millis();
@@ -984,10 +1183,19 @@ void reveillerEcran() {
 
 void suivreLiaisonLocale() {
 #if CARTE_TOUR
-  static bool userAvant = false;                     // front d'appui sur USER
+  // USER : appui court = page suivante (au relâchement) ; appui de 3 s = recherche d'une carte
+  static uint32_t appuiMs = 0;
+  static bool longFait = false;
   bool user = digitalRead(BROCHE_BOUTON2) == LOW;
-  if (user && !userAvant) actionUserTour();
-  userAvant = user;
+  if (userIgnore) {
+    if (!user) userIgnore = false;
+  } else if (user) {
+    if (!appuiMs) { appuiMs = millis(); longFait = false; }
+    else if (!longFait && millis() - appuiMs >= 3000) { longFait = true; actionUserTour(); }
+  } else if (appuiMs) {
+    if (!longFait) appuiCourtTour();
+    appuiMs = 0;
+  }
   if (locale.traiter()) {
     String ev = locale.evenement();
     if (ev.length()) { evenementTour = ev; evenementMs = millis(); rafraichirTour(true); }

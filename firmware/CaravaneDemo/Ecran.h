@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Ecran.h — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
+// Ecran.h — firmware CaravaneDemo, version 0.14.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -19,16 +19,51 @@
 constexpr uint8_t VUE_POINTS = 96;               // 24 h à raison d'un point par 15 min
 constexpr int16_t VUE_VIDE = INT16_MIN;          // pas de mesure pour ce créneau
 
+// Pages (bouton USER : page suivante) — maquette « Tour de contrôle caravane », planches de 12/12
+enum PageTour : uint8_t { PAGE_ACCUEIL = 0, PAGE_DISTANTS, PAGE_ETAT, PAGE_CARTE };
+
+// Historiques 24 h, en dixièmes (°C, %, hPa), du plus ancien au plus récent
+struct Historique {
+  int16_t v[VUE_POINTS];
+  Historique() { for (uint8_t i = 0; i < VUE_POINTS; i++) v[i] = VUE_VIDE; }
+};
+
+// Une carte distante, telle que l'écran la montre
+struct VueCarte {
+  String nom;                                    // « Chambre » ou n° de série
+  String info;                                   // « il y a 3 min », « jamais vue »…
+  String liaison;                                // « reçue · -68 dBm »
+  float temp = NAN, hum = NAN, press = NAN;      // dernières valeurs reçues
+  Historique t, h, p;
+};
+
+// Une ligne de la page « état des cartes »
+struct LigneEtat {
+  String nom, materiel, alim, alimNote, signalTxt, suivi, dernier;
+  uint8_t barres = 0;                            // 0 à 4
+  bool alerte = false;                           // suivi en inversé
+};
+
 struct VueTour {
-  String titre;                                  // nom de la carte, ou « TOUR DE CONTRÔLE »
-  String etat;                                   // bandeau, à droite : liaisons et LiPo
+  PageTour page = PAGE_ACCUEIL;
+  String titre;                                  // bandeau, à gauche
+  String etat;                                   // bandeau, à droite : liaisons, LiPo, n° de page
   bool heureValide = false;
   time_t heureLocale = 0;                        // epoch décalé du fuseau de la carte
-  String origineHeure;                           // « heure : téléphone », « heure : Internet »…
+  String origineHeure;
+  // Accueil : la tour
   float temp = NAN, hum = NAN;                   // mesure actuelle, étalonnée
-  int16_t histT[VUE_POINTS];                     // dixièmes de °C, du plus ancien au plus récent
-  int16_t histH[VUE_POINTS];                     // dixièmes de %
-  VueTour() { for (uint8_t i = 0; i < VUE_POINTS; i++) histT[i] = histH[i] = VUE_VIDE; }
+  Historique histT, histH;                       // histH : humidité de la tour (tuile)
+  Historique courbe;                             // courbe de l'histogramme : pression d'une carte, sinon humidité
+  bool courbePression = false;
+  String courbeNom;                              // « Pression · Chambre » ou « Humidité »
+  // Pages des cartes : 2 cartes (chambre & caravane) ou 1 (page par carte)
+  VueCarte cartes[2];
+  uint8_t nbCartes = 0;
+  // État des cartes
+  LigneEtat lignes[6];
+  uint8_t nbLignes = 0;
+  String pied;                                   // bas de page de l'état
 };
 
 class Ecran {
