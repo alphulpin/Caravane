@@ -123,3 +123,26 @@ Commandes :
 | `{"etalonnage":{"temp_c":{…}}}` | (forme précédente) étalonne le capteur principal de la grandeur ; `vbat_mv` reste l'étalonnage de la LiPo de la carte |
 
 Au premier démarrage de la 0.11, la liste est créée à partir des capteurs détectés (le capteur dédié température/humidité avant le BMP280) et reprend l'étalonnage réglé auparavant.
+
+## Liaison locale (firmware 0.14.0)
+
+Dans l'état envoyé par la carte, objet `locale` :
+
+| Champ | Contenu |
+|---|---|
+| `appairee` | carte capteur : clé réseau reçue de la tour ; tour : toujours vrai |
+| `reseau` | identifiant du réseau local, 4 hexa (ex. `CDDF`) |
+| `cartes` | **tour seulement** : une entrée par carte appairée : `carte` (n° court, 6 hexa), `nom` (si donné), `pression` (vrai pour la carte dont la pression va sur l'accueil), puis, si une trame a été reçue : `age_s`, `rssi`, `releve`, `valeurs` (`temp_c`, `hum_pct`, `press_hpa`, `vbat_mv`…) |
+
+Commandes :
+
+| Commande | Effet |
+|---|---|
+| `{"cmd":"locale_chercher"}` | tour : recherche de nouvelles cartes pendant 2 min (comme USER 3 s) |
+| `{"cmd":"locale_nom","carte":"3B2F28","nom":"Chambre"}` | tour : nom affiché pour une carte (12 octets au plus) |
+| `{"cmd":"locale_pression","carte":"Chambre"}` | tour : carte dont la pression est tracée sur l'accueil (`""` = choix automatique) |
+| `{"cmd":"page"}` | tour : page suivante de l'écran |
+| `{"cmd":"locale_oublier"}` | capteur : oublie sa clé réseau ; tour : oublie toutes les cartes |
+
+Le client web présente tout cela dans la section « Liaison locale ».
+
