@@ -138,6 +138,21 @@ Clés prévues : 1 période (uint16, s), 2 nom (texte, 12 octets max), 3 seuil d
 - Appairage d'une nouvelle carte : depuis le téléphone, « chercher une carte » met la tour en écoute
   continue 2 périodes ; la première annonce ou trame signée avec la bonne clé ajoute la carte.
 
+### Retrouver une carte perdue (geste « deux boutons »)
+
+1. Appui sur **USER de la tour** : en plus du Bluetooth, la tour écoute en continu pendant **2 min**
+   (l'écran affiche « recherche des cartes… »).
+2. Dans ces 2 min, appui sur le **bouton de la carte** (ou mise sous tension) : elle envoie une annonce,
+   puis la répète toutes les 10 s pendant 1 min tant qu'aucun accusé n'arrive.
+3. La tour répond : heure, période, créneau. La carte est de nouveau Synchronisée ; l'écran l'affiche
+   aussitôt.
+
+Cas couverts : carte restée hors de portée (elle émettait toujours), batterie vidée puis rechargée
+(heure perdue : bit 2 de l'état), carte rallumée après un arrêt. Une carte qui a perdu sa clé réseau
+(remise à zéro) doit d'abord la recevoir par Bluetooth. Sans geste, la resynchronisation se fait
+quand même, plus lentement : écoute continue de la tour sur alimentation externe, ou recherche
+toutes les 6 h.
+
 Côté capteur : sans accusé, il continue d'émettre à son heure estimée (bit 1 de l'état après 4 cycles)
 et garde ses relevés en flash ; il ne change rien d'autre — c'est la tour qui fait l'effort de le
 retrouver.
