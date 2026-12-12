@@ -34,13 +34,13 @@ LoRaWAN reconfigure de toute façon la radio).
 ## Trames
 
 Octets en petit-boutiste. Toutes les trames commencent par le même en-tête de 7 octets et finissent
-par une signature de 4 octets.
+par une signature de 4 octets (sauf les trames d'appairage, protégées autrement : voir « Appairage »).
 
 ### En-tête commun
 
 | Octets | Champ |
 |---|---|
-| 1 | bits 4-7 : version (1) ; bits 0-3 : type (1 relevé, 2 dernier message, 3 annonce, 8 accusé) |
+| 1 | bits 4-7 : version (1) ; bits 0-3 : type (1 relevé, 2 dernier message, 3 annonce, 4 demande d'appairage, 8 accusé, 9 réponse d'appairage) |
 | 2 | réseau : identifiant du réseau caravane (2 premiers octets du SHA-256 de la clé réseau) |
 | 2 | carte : n° court de la carte émettrice (relevé, annonce, dernier message) ou destinataire (accusé) ; 2 derniers octets du n° de série |
 | 2 | compteur de trames de la carte (uint16) ; l'accusé reprend celui de la trame acquittée |
@@ -138,6 +138,35 @@ Clés prévues : 1 période (uint16, s), 2 nom (texte, 12 octets max), 3 seuil d
 - Appairage d'une nouvelle carte : depuis le téléphone, « chercher une carte » met la tour en écoute
   continue 2 périodes ; la première annonce ou trame signée avec la bonne clé ajoute la carte.
 
+### Appairage d'un capteur sans Bluetooth
+
+Un capteur simple (pas de Bluetooth, pas d'écran) ne connaît rien au départ : ni clé réseau, ni
+période, ni nom. Tout vient de la tour, par radio, avec une confirmation de l'utilisateur.
+
+1. Le capteur, sans clé réseau, démarre en état **non appairé** : il émet une **demande d'appairage**
+   (type 4, non signée) toutes les 10 s pendant 2 min après chaque mise sous tension ou appui sur son
+   bouton, puis toutes les heures, à **puissance réduite (0 dBm)** pour qu'elle ne porte qu'à
+   quelques mètres. Contenu : n° de série complet (6 octets), type de carte, version du firmware,
+   grandeurs mesurées (masque), et une clé publique éphémère X25519 (32 octets).
+2. La tour, en écoute d'appairage (« chercher une carte » depuis le téléphone, ou appui long sur
+   USER), affiche : « Nouvelle carte 84A5B4 — appuyez sur USER pour l'ajouter ». Rien n'est accepté
+   sans cet appui (ou une validation depuis le téléphone).
+3. Après confirmation, la tour répond (type 9, **réponse d'appairage**) : sa propre clé publique
+   éphémère, puis la clé réseau, l'identifiant réseau et les premiers réglages (période, créneau, heure,
+   nom par défaut), chiffrés en AES-128-CCM avec la clé tirée de l'échange X25519 (bibliothèque
+   mbedTLS, présente dans l'ESP32).
+4. Le capteur enregistre la clé réseau en flash et passe au fonctionnement normal (relevés signés,
+   accusés). Les réglages suivants (période, nom, seuils) passent par les accusés, saisis depuis le
+   téléphone connecté à la tour.
+
+Protection : l'échange de clés empêche une écoute passive de récupérer la clé réseau ; la portée
+réduite et la confirmation sur la tour empêchent l'ajout d'un appareil étranger. Remise à zéro d'un
+capteur (appui de 10 s sur son bouton) : il oublie sa clé et redevient non appairé ; côté tour,
+« oublier la carte » depuis le téléphone.
+
+Les cartes avec Bluetooth (V3…) peuvent utiliser le même appairage radio, ou recevoir la clé
+réseau par Bluetooth comme aujourd'hui.
+
 ### Retrouver une carte perdue (geste « deux boutons »)
 
 1. Appui sur **USER de la tour** : en plus du Bluetooth, la tour écoute en continu pendant **2 min**
@@ -177,3 +206,4 @@ le nombre de capteurs relayés ; à évaluer quand le premier capteur simple exi
 3. Tour : réception en écoute continue (sur USB), accusé, journal `/distants.bin`, affichage simple.
 4. Créneaux et automate côté tour ; compensation de dérive côté capteur.
 5. Dernier message, réglages joints à l'accusé, page « état des cartes ».
+6. Appairage radio (capteurs sans Bluetooth).
