@@ -132,7 +132,8 @@ Dans l'état envoyé par la carte, objet `locale` :
 |---|---|
 | `appairee` | carte capteur : clé réseau reçue de la tour ; tour : toujours vrai |
 | `reseau` | identifiant du réseau local, 4 hexa (ex. `CDDF`) |
-| `cartes` | **tour seulement** : une entrée par carte appairée : `carte` (n° court, 6 hexa), `nom` (si donné), `pression` (vrai pour la carte dont la pression va sur l'accueil), puis, si une trame a été reçue : `age_s`, `rssi`, `releve`, `valeurs` (`temp_c`, `hum_pct`, `press_hpa`, `vbat_mv`…) |
+| `cartes` | **tour seulement** : une entrée par carte appairée : `carte` (n° court, 6 hexa), `nom` (si donné), `pression` (vrai pour la carte dont la pression va sur l'accueil), `suivi` (`synchro`, `retard`, `recherche`, `absente`, `batterie_faible`, `inconnu`), `periode_s` et `creneau_s` (si connus), `prochain_s` et `marge_s` (prochain créneau attendu), `dernier_mv` (après un dernier message), puis, si une trame a été reçue : `age_s`, `rssi`, `releve`, `valeurs` (`temp_c`, `hum_pct`, `press_hpa`, `vbat_mv`…) |
+| `creneau_s`, `prochain_s` | **carte capteur (0.15.0)** : créneau attribué par la tour, secondes avant le prochain |
 
 Commandes :
 
@@ -146,3 +147,16 @@ Commandes :
 
 Le client web présente tout cela dans la section « Liaison locale ».
 
+
+## Énergie (firmware 0.15.0)
+
+Objet `energie` de l'état : `moyenne_ma` (moyenne glissante sur 1 h), `total_mah`, `depuis_s`,
+`autonomie_h` (charge simulée restante, ou batterie pleine de `mah`), `niveau` (`externe`, `batterie`,
+`economie`, `critique`), `mah`, `bat_sim` {`actif`, `pct`, `mv`}, et sur la tour `radio_ecoute`.
+La tour renvoie aussi `ecoute` (`auto`, `continue`, `creneaux`).
+
+| Envoi | Effet |
+|---|---|
+| `{"ecoute":"creneaux"}` | tour : mode d'écoute de la liaison locale |
+| `{"bat_sim":{"actif":true,"mah":1000,"pct":100}}` | batterie simulée ; `pct` absent = charge actuelle gardée |
+| `{"cmd":"energie_raz"}` | estimateur remis à zéro |

@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonLocale.h — firmware CaravaneDemo, version 0.14.0 — dernière modification : 2026-12-12
+// LiaisonLocale.h — firmware CaravaneDemo, version 0.15.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -11,6 +11,10 @@
 //  - Tour : réception continue ; vérifie, range la dernière valeur de chaque carte, répond.
 //  - Appairage par bouton : un capteur sans clé réseau émet des demandes à faible puissance ; la tour,
 //    après un appui sur USER, lui envoie la clé réseau chiffrée (échange de clés X25519, AES-CCM).
+//  - Créneaux (0.15.0) : la tour attribue à chaque carte un décalage dans sa période ; la carte émet
+//    à t ≡ décalage (mod période) en heure UTC. La tour suit chaque carte (automate : synchronisée,
+//    retard, recherche, absente, batterie faible) et n'écoute qu'autour des créneaux quand elle est
+//    sur batterie.
 // La V2 n'a pas de radio LoRa : tout y est sans effet.
 #pragma once
 // (Ne pas nommer ce fichier « Locale.h » : sous Windows, il masquerait <locale.h> du système.)
@@ -21,6 +25,13 @@
 constexpr uint8_t LOC_CARTES_MAX = 8;
 constexpr uint8_t LOC_VOIES_MAX = 12;
 constexpr uint32_t LOC_FENETRE_APPAIRAGE_MS = 120000;   // tour : écoute des demandes ; capteur : émission
+constexpr uint16_t LOC_PERIODE_DEFAUT = 900;               // période supposée d'une carte qui ne l'annonce pas
+constexpr uint8_t  LOC_LATENCE_S = 4;                      // émission après le créneau (réveil, mesures)
+constexpr uint8_t  LOC_GARDE_S = 5;                        // créneau suivant : au moins 5 s après maintenant
+
+// Suivi d'une carte par la tour (docs/liaison-locale.md, « Suivi des cartes par la tour »)
+enum class Suivi : uint8_t { Inconnu, Synchro, Retard, Recherche, Absente, BatterieFaible };
+const char* texteSuivi(Suivi s);
 
 // Ce que la tour sait d'une carte appairée
 struct CarteDistante {
@@ -38,6 +49,17 @@ struct CarteDistante {
   uint8_t voies[LOC_VOIES_MAX] = {};
   int16_t valeurs[LOC_VOIES_MAX] = {};
   char libelle[13] = {};            // nom donné depuis le téléphone (« Chambre »), vide = n° de série
+  // Créneau et automate
+  uint16_t periode = 0;             // annoncée par la carte (0 = inconnue)
+  uint16_t decalage = 0;            // attribué par la tour (0 = aucun)
+  Suivi suivi = Suivi::Inconnu;
+  uint32_t prochain = 0;            // epoch du prochain créneau attendu
+  uint16_t marge = 0;               // demi-largeur de la fenêtre d'écoute (s)
+  uint8_t manques = 0;              // créneaux manqués d'affilée
+  uint32_t finRecherche = 0;        // epoch
+  uint32_t derniereRecherche = 0;   // epoch du début de la dernière recherche
+  uint16_t dernierMv = 0;           // tension annoncée par le dernier message
+  uint16_t periodeOuDefaut() const { return periode ? periode : LOC_PERIODE_DEFAUT; }
   uint16_t numero() const { return serie[4] << 8 | serie[5]; }
   String nom() const;               // « 84A5B4 » : 3 derniers octets du n° de série
   String affiche() const { return libelle[0] ? String(libelle) : nom(); }
@@ -52,13 +74,28 @@ public:
 
   // ---- Capteur ----
   // Envoie le relevé et attend l'accusé ; true si la tour a répondu (heure recalée)
-  bool envoyerReleve(const Releve& r);
+  // periode : période des réveils de la carte (s), annoncée à la tour
+  bool envoyerReleve(const Releve& r, uint16_t periode);
+  // Dernier message avant arrêt (batterie faible) ; true si la tour l'a acquitté
+  bool envoyerDernier(uint8_t raison, uint16_t mv);
+  // Créneau attribué par la tour (et heure connue) : la carte émet à t ≡ décalage (mod période)
+  bool creneauConnu() const;
+  uint16_t decalage() const { return _decalage; }
+  uint32_t prochainCreneau(uint32_t apres, uint16_t periode) const;   // epoch > apres
   // Une demande d'appairage (faible puissance) suivie de 1,5 s d'écoute ; true si appairée
   bool demanderAppairage();
   bool accuseRecuRecemment() const { return _sansAccuse < 4; }
 
   // ---- Tour ----
   void ecouter();                   // (re)passe en réception continue
+  void arreterEcoute();             // radio en sommeil
+  void radioPrise() { _ecoute = false; }   // le LoRaWAN a reconfiguré la radio
+  // Automate de suivi : à appeler à chaque réveil (maintenant = epoch, 0 si heure inconnue) ;
+  // externe = alimentation externe (pas de recherche périodique des cartes absentes)
+  void suivre(uint32_t maintenant, bool externe);
+  bool ecouteRequise(uint32_t maintenant) const;   // fenêtre d'une carte ouverte, recherche, appairage
+  uint32_t secondesAvantChangement(uint32_t maintenant) const;   // prochaine ouverture ou fermeture
+  void chercherAbsentes();          // recherche (une période) des cartes absentes
   bool ecoute() const { return _ecoute; }
   void suspendre();                 // avant la veille légère : plus d'interruption DIO1 (réveil par niveau)
   void reprendre();                 // au réveil
@@ -86,12 +123,21 @@ private:
   int8_t chercherNumero(uint16_t numero) const;
   void repondreReleve(const uint8_t* trame, size_t n, int16_t rssi, float snr);
   void repondreAppairage(const uint8_t* trame, size_t n);
+  void repondreDernier(const uint8_t* trame, size_t n, int16_t rssi, float snr);
+  bool emettreEtAttendre(uint8_t* t, size_t n, uint16_t numero, uint16_t cpt, uint8_t* a, size_t& na);
+  void enregistrerPeriodes();
+  bool accepterTrame(const uint8_t* t, size_t n, size_t minimum, int8_t& i);   // signature, carte, anti-rejeu
+  void accuser(const uint8_t* t, uint8_t i, uint32_t heure);
+  void synchroniser(CarteDistante& c, uint32_t heure);
+  void rechercher(CarteDistante& c, uint32_t maintenant, uint32_t duree);
+  static uint16_t margeBase(uint16_t periode) { return 2 + periode / 100; }
 
   bool _appairee = false;
   uint8_t _cle[16] = {};
   uint16_t _reseau = 0;
   uint8_t _serie[6] = {};
   uint8_t _sansAccuse = 0;
+  uint16_t _decalage = 0;           // capteur : créneau attribué par la tour
   bool _ecoute = false;
   uint32_t _appairageJusqua = 0;    // millis()
   bool _appairageOuvertFlag = false;

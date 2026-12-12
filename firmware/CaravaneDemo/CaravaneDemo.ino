@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.14.1 — dernière modification : 2026-12-12
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.15.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -23,6 +23,9 @@
 //     chaque minute pour mettre à jour l'écran e-paper (heure, mesures, historique 24 h) et ne prend
 //     un relevé (enregistré puis envoyé en LoRa) que toutes les veille_s secondes. Le bouton BOOT
 //     la réveille avec le Bluetooth, comme le bouton USER des Heltec.
+//  6. Énergie (0.15.0) : estimateur de consommation et batterie simulée (essais sur USB, voir
+//     Energie.h). Liaison locale par créneaux : le capteur émet à son créneau, la tour suit chaque
+//     carte et, sur batterie, n'écoute qu'autour des créneaux (docs/liaison-locale.md).
 //
 // Carte : voir Config.h (V3 : « Heltec WiFi LoRa 32(V3) » ; tour : « ESP32S3 Dev Module » ;
 // V2 : « Heltec WiFi Kit 32 » avec le schéma de partition « Huge APP »).
@@ -45,6 +48,7 @@
 #include "Reseau.h"
 #include "Releves.h"
 #include "LiaisonLocale.h"
+#include "Energie.h"
 
 Reglages reglages;
 Ecran ecran;
@@ -56,9 +60,6 @@ Releves releves;
 Lora lora;
 LiaisonLocale locale;             // liaison radio directe capteurs ↔ tour (docs/liaison-locale.md)
 #if CARTE_TOUR
-// Étape 3 de la liaison locale : la tour écoute en continu, y compris en veille légère (~5 mA de
-// plus). Les créneaux d'écoute (étape 4) ménageront la batterie ; sans LiPo, c'est sans importance.
-constexpr bool TOUR_ECOUTE_CONTINUE = true;
 constexpr uint8_t BROCHE_DIO1 = 14;
 void actionUserTour(bool dessiner = true);
 void rafraichirTour(bool forcer);
@@ -74,15 +75,19 @@ uint32_t evenementMs = 0;
 #else
 bool appairageActif = false;      // capteur non appairé : demandes d'appairage pendant 2 min
 uint32_t appairageDebutMs = 0, derniereDemandeMs = 0;
+uint32_t prochainLocal = 0;       // capteur éveillé : epoch du prochain créneau d'émission vers la tour
+RTC_DATA_ATTR bool dernierEnvoye = false;   // dernier message (batterie faible) déjà envoyé à la tour
 #endif
 
 String idCarte;                   // n° de série (adresse MAC), ex. "34B7DA5C1E20"
 String devEui;                    // identifiant LoRaWAN (V3)
-uint16_t vbatMv = 0;              // dernière tension LiPo lue (V3)
+uint16_t vbatMv = 0;              // dernière tension LiPo lue (V3, tour), ou simulée
+bool lipoReelle = false;          // une LiPo est branchée (tension plausible)
 bool surSecteur = false;          // contact sec du relais 230 V fermé
 bool redemarrageRequis = false;   // broches modifiées : prises en compte au prochain démarrage
 uint8_t brocheSecteur = DEFAUT_SECTEUR;
 
+bool enCycleRapide = false;             // réveil éclair sur batterie (relevé puis veille)
 uint32_t derniereActiviteMs = 0;
 uint32_t dernierAffichageMs = 0;
 uint32_t dernierReleveMs = 0;
@@ -100,6 +105,59 @@ RTC_DATA_ATTR uint32_t secondesSansReleve = 0;    // depuis le dernier relevé (
 RTC_DATA_ATTR uint32_t secondesSansLora = 0;      // depuis le dernier envoi LoRa
 RTC_DATA_ATTR uint32_t dureeVeillePrevue = 0;     // durée de la veille en cours
 #endif
+
+// ---------- Énergie (Energie.h) ----------
+// Niveau de la batterie : LiPo réelle, ou simulée ; « externe » = ni l'une ni l'autre (USB, 12 V)
+enum class Niveau : uint8_t { Externe, Normal, Economie, Critique };
+Niveau niveauEnergie() {
+  if (!Energie::simulee() && !lipoReelle) return Niveau::Externe;
+  uint8_t pct = Energie::pourcent(vbatMv);
+  if (pct < SEUIL_CRITIQUE_PCT) return Niveau::Critique;
+  if (pct < SEUIL_ECONOMIE_PCT) return Niveau::Economie;
+  return Niveau::Normal;
+}
+const char* texteNiveau(Niveau n) {
+  switch (n) {
+    case Niveau::Normal:   return "batterie";
+    case Niveau::Economie: return "economie";
+    case Niveau::Critique: return "critique";
+    default:               return "externe";
+  }
+}
+// Courant de fond estimé de l'état actuel
+float courantActuel(bool veille) {
+  float i = veille ? I_VEILLE : I_ACTIF;
+  if (!veille && ble.actif()) i += I_BLE;
+  if (!veille && reglages.wifiActif()) i += I_WIFI;
+  if (CARTE_TOUR && locale.ecoute()) i += I_ECOUTE;
+  return i;
+}
+
+#if CARTE_TOUR
+// Écoute de la liaison locale : continue (alimentation externe, réglage « continue », heure inconnue)
+// ou seulement autour des créneaux des cartes. Économie : créneaux imposés ; critique : radio coupée.
+bool ecouteContinue() {
+  Niveau n = niveauEnergie();
+  if (n == Niveau::Critique) return false;
+  if (!Horloge::valide()) return true;               // sans heure, pas de créneaux
+  if (n == Niveau::Economie) return false;
+  switch (reglages.ecoute()) {
+    case ModeEcoute::Continue: return true;
+    case ModeEcoute::Creneaux: return false;
+    default:                   return n == Niveau::Externe;
+  }
+}
+uint32_t epochOuZero() { return Horloge::valide() ? (uint32_t)Horloge::epoch() : 0; }
+// Met la radio à l'écoute ou en sommeil selon l'automate ; eveillee : la tour est utilisée (écoute)
+void ajusterEcoute(bool eveillee) {
+  uint32_t maintenant = epochOuZero();
+  locale.suivre(maintenant, niveauEnergie() == Niveau::Externe);
+  bool voulue = niveauEnergie() != Niveau::Critique &&
+                (eveillee || ecouteContinue() || locale.ecouteRequise(maintenant));
+  if (voulue && !locale.ecoute()) locale.ecouter();
+  else if (!voulue && locale.ecoute()) locale.arreterEcoute();
+}
+#endif
 bool capteurChaud() { return surSecteur || reglages.wifiActif(); }   // CCS811 actif en continu
 bool peutDormir()   { return !surSecteur && !reglages.wifiActif(); } // veille profonde autorisée
 
@@ -108,8 +166,10 @@ static float arrondi1(float v) { return roundf(v * 10.0f) / 10.0f; }
 // Tension LiPo (V3), étalonnée ; 0 = pas de mesure
 uint16_t lireVbat() {
   uint16_t brute = batterie.lireMv();
-  if (brute == 0) return 0;
-  return (uint16_t)constrain(lroundf(reglages.etalonnage().appliquer(G_VBAT, brute)), 1L, 65535L);
+  uint16_t mv = brute ? (uint16_t)constrain(lroundf(reglages.etalonnage().appliquer(G_VBAT, brute)), 1L, 65535L) : 0;
+  lipoReelle = Energie::lipoPlausible(mv);
+  if (Energie::simulee()) return Energie::simMv();   // batterie simulée : remplace la mesure
+  return mv;
 }
 
 // ---------- Relevés ----------
@@ -133,7 +193,8 @@ void daterRelevesSansHeure() {
   nbSansHeure = 0;
 }
 
-void enregistrerReleve() {
+// versTour : capteur, envoyer ce relevé à la tour même hors de son créneau (démarrage, créneau atteint)
+void enregistrerReleve(bool versTour = false) {
   capteurs.lire();
   journalf("Capteurs : %s\n", capteurs.diagnostic().c_str());
   vbatMv = lireVbat();
@@ -155,8 +216,23 @@ void enregistrerReleve() {
   if (ok && !r.horodatage && nbSansHeure < 16) sansHeure[nbSansHeure++] = { index, dernierReleveMs };
   journalf("Relevé n°%lu %s (%u à publier)\n", (unsigned long)r.numero, ok ? "enregistré" : "NON enregistré",
                 releves.aPublier());
+  static uint32_t simNoteeMs = 0;                    // charge simulée gardée en flash (≤ 1 fois / 15 min)
+  if (Energie::simulee() && (!simNoteeMs || millis() - simNoteeMs >= 15UL * 60 * 1000 || enCycleRapide)) {
+    reglages.noterBatPct(Energie::simPct());
+    simNoteeMs = millis();
+  }
 #if !CARTE_TOUR
-  if (ok && CARTE_LORA && locale.appairee()) locale.envoyerReleve(r);   // vers la tour, avant le LoRaWAN
+  // Vers la tour, avant le LoRaWAN : à chaque créneau (ou à chaque relevé tant qu'il n'y en a pas)
+  if (ok && CARTE_LORA && locale.appairee() && (versTour || !locale.creneauConnu())) {
+    bool vide = niveauEnergie() == Niveau::Critique;
+    if (!vide && Energie::pourcent(vbatMv) > SEUIL_CRITIQUE_PCT + 10) dernierEnvoye = false;   // rechargée
+    if (vide) {
+      if (!dernierEnvoye) { locale.envoyerDernier(1, vbatMv); dernierEnvoye = true; }   // une seule fois
+    } else {
+      locale.envoyerReleve(r, (uint16_t)min<uint32_t>(reglages.veilleS(), 65535));
+    }
+    if (locale.creneauConnu()) prochainLocal = locale.prochainCreneau((uint32_t)Horloge::epoch() + LOC_GARDE_S, reglages.veilleS());
+  }
 #endif
 }
 
@@ -249,12 +325,12 @@ bool configLoraAEnvoyer(uint32_t periodeS);
 size_t ajouterConfigLora(uint8_t* t);
 void configLoraEnvoyee();
 
-bool enCycleRapide = false;             // réveil éclair sur batterie (relevé puis veille)
 
 void publierLora() {
 #if CARTE_TOUR
   secondesSansLora = 0;
-  struct Reecoute { ~Reecoute() { if (TOUR_ECOUTE_CONTINUE) locale.ecouter(); } } reecoute;   // le LoRaWAN a pris la radio
+  struct Reecoute { ~Reecoute() { locale.radioPrise(); ajusterEcoute(false); } } reecoute;   // le LoRaWAN a pris la radio
+  if (niveauEnergie() == Niveau::Critique) return;   // batterie presque vide : plus de LoRaWAN
 #endif
   if (!CARTE_LORA) return;
   demarrerLora();
@@ -272,7 +348,10 @@ void publierLora() {
     if (n + c <= lora.chargeMax()) n += c;
     else { avecConfig = false; journalln("LoRa : configuration reportée (trame trop longue à ce débit)"); }
   }
-  if (!lora.envoyer(trame, n, avecConfig ? 2 : 1)) return;
+  bool envoye = lora.envoyer(trame, n, avecConfig ? 2 : 1);
+  Energie::ajouter(I_EMISSION, lora.etat().toaMs);
+  Energie::ajouter(I_ECOUTE, 2000);                  // fenêtres de réception RX1/RX2 (estimation)
+  if (!envoye) return;
   if (avecConfig) configLoraEnvoyee();
   if (!reglages.wifiActif()) releves.marquerPublies(&index, 1);
 }
@@ -485,6 +564,24 @@ String etatJson() {
   doc[CLE_VEILLE]     = reglages.veilleS();
   doc[CLE_RELEVE]     = reglages.releveS();
   doc[CLE_JOURNAL] = reglages.journal();
+  {                                                  // énergie : estimateur et batterie simulée
+    JsonObject en = doc["energie"].to<JsonObject>();
+    en["moyenne_ma"] = roundf(Energie::moyenneMa() * 100) / 100;
+    en["total_mah"]  = roundf(Energie::totalMah() * 100) / 100;
+    en["depuis_s"]   = Energie::dureeS();
+    en["niveau"]     = texteNiveau(niveauEnergie());
+    en["mah"]        = reglages.batMah();
+    float reste = Energie::simulee() ? Energie::simPct() * reglages.batMah() / 100.0f : (float)reglages.batMah();
+    float moy = Energie::moyenneMa();
+    if (moy > 0.001f) en["autonomie_h"] = roundf(reste / moy * 10) / 10;
+    JsonObject sim = en[CLE_BAT_SIM].to<JsonObject>();
+    sim["actif"] = Energie::simulee();
+    if (Energie::simulee()) { sim["pct"] = roundf(Energie::simPct() * 10) / 10; sim["mv"] = Energie::simMv(); }
+    if (CARTE_TOUR) doc[CLE_ECOUTE] = Reglages::nomEcoute(reglages.ecoute());
+#if CARTE_TOUR
+    en["radio_ecoute"] = locale.ecoute();
+#endif
+  }
   ajouterEtalonnage(doc[CLE_ETALONNAGE].to<JsonObject>());
   ajouterMesures(doc);
   // Identification et administration
@@ -492,6 +589,10 @@ String etatJson() {
   {                                                  // liaison locale (docs/liaison-locale.md)
     JsonObject loc = doc["locale"].to<JsonObject>();
     loc["appairee"] = locale.appairee();
+#if !CARTE_TOUR
+    if (locale.decalage()) loc["creneau_s"] = locale.decalage();
+    if (locale.creneauConnu()) loc["prochain_s"] = (int32_t)(locale.prochainCreneau((uint32_t)Horloge::epoch(), reglages.veilleS()) - (uint32_t)Horloge::epoch());
+#endif
     if (locale.appairee()) { char r[5]; snprintf(r, sizeof r, "%04X", locale.reseau()); loc["reseau"] = r; }
 #if CARTE_TOUR
     JsonArray cs = loc["cartes"].to<JsonArray>();
@@ -501,6 +602,14 @@ String etatJson() {
       o["carte"] = c.nom();
       if (c.libelle[0]) o["nom"] = c.libelle;
       o["pression"] = (locale.cartePression() == i);
+      o["suivi"] = texteSuivi(c.suivi);
+      if (c.periode) o["periode_s"] = c.periode;
+      if (c.decalage) o["creneau_s"] = c.decalage;
+      if (c.prochain && Horloge::valide() && (c.suivi == Suivi::Synchro || c.suivi == Suivi::Retard)) {
+        o["prochain_s"] = (int32_t)(c.prochain - (uint32_t)Horloge::epoch());
+        o["marge_s"] = c.marge;
+      }
+      if (c.dernierMv) o["dernier_mv"] = c.dernierMv;
       if (!c.vue) continue;
       o["age_s"]  = (c.recuLe && Horloge::valide()) ? (uint32_t)Horloge::epoch() - c.recuLe : (millis() - c.recuMs) / 1000;
       o["rssi"]   = c.rssi;
@@ -621,6 +730,23 @@ void traiterCommande(const String& ligne) {
   if (doc[CLE_CAPTEURS].is<JsonArray>()) etalChange |= capteurs.depuisJson(doc[CLE_CAPTEURS].as<JsonArray>());
   if (etalChange) { capteurs.lire(); vbatMv = lireVbat(); }   // valeurs corrigées tout de suite
   if (doc[CLE_FUSEAU].is<int>()) reglages.definirFuseau(doc[CLE_FUSEAU].as<int>());
+  if (doc[CLE_ECOUTE].is<const char*>() && reglages.definirEcoute(doc[CLE_ECOUTE].as<String>()))
+    journalf("Liaison locale : écoute « %s »\n", Reglages::nomEcoute(reglages.ecoute()));
+  JsonObject sim = doc[CLE_BAT_SIM];
+  if (!sim.isNull()) {                               // {"actif":true,"mah":1000,"pct":100}
+    bool actif = sim["actif"] | Energie::simulee();
+    uint16_t mah = sim["mah"] | (uint16_t)0;
+    bool changeMah = mah && mah != reglages.batMah();
+    reglages.definirBatSim(actif, mah);
+    float pct = sim["pct"].is<float>() ? sim["pct"].as<float>()
+              : (Energie::simulee() && actif ? Energie::simPct() : 100.0f);
+    if (sim["pct"].is<float>() || actif != Energie::simulee() || changeMah) {
+      Energie::simuler(actif, reglages.batMah(), pct);
+      reglages.noterBatPct(pct);
+      journalf("Batterie simulée %s (%u mAh, %.0f %%)\n", actif ? "active" : "arrêtée", reglages.batMah(), pct);
+      vbatMv = lireVbat();
+    }
+  }
   Horloge::regler(doc[CLE_HEURE] | (int64_t)0);
 
   bool wifiChange = reglages.definirWifi(doc[CLE_WIFI_SSID] | "", doc[CLE_WIFI_MDP] | "");
@@ -656,6 +782,7 @@ void traiterCommande(const String& ligne) {
     if (reglages.loraActif()) publierLora();         // quelques secondes si la carte doit d'abord joindre TTN
   }
   else if (cmd == "effacer_nom") reglages.effacerNom();
+  else if (cmd == "energie_raz") Energie::remettre();   // estimateur remis à zéro (la batterie simulée garde sa charge)
   else if (cmd == "locale_oublier") locale.oublier();   // capteur : clé réseau ; tour : cartes appairées
 #if CARTE_TOUR
   else if (cmd == "locale_chercher") actionUserTour();   // comme un appui long sur USER
@@ -685,11 +812,7 @@ void traiterCommande(const String& ligne) {
 
 #if CARTE_TOUR
 // Pourcentage approximatif d'une LiPo d'après sa tension (3,30 V = vide, 4,15 V = pleine)
-static int pourcentLipo(uint16_t mv) {
-  if (mv >= 4150) return 100;
-  if (mv <= 3300) return 0;
-  return (mv - 3300) * 100 / 850;
-}
+static int pourcentLipo(uint16_t mv) { return Energie::pourcent(mv); }
 
 // ---------- Pages de la tour (maquette du 12/12) ----------
 // 0 accueil (la tour), 1 deux premières cartes, 2 état des cartes, 3… une page par carte.
@@ -811,10 +934,13 @@ void remplirVueTour(VueTour& v) {
     else if (ble.actif()) e = "bt · ";
     if (reglages.wifiActif()) e += reseau.connecte() ? "Wi-Fi · " : "Wi-Fi? · ";
     if (reglages.loraActif()) e += reglages.loraPret() ? "LoRa · " : "LoRa sans clé · ";
-    if (vbatMv >= 2500 && vbatMv <= 4500) {
-      char b[24];
-      snprintf(b, sizeof b, "LiPo %u,%02u V · %d %%", vbatMv / 1000, (vbatMv % 1000) / 10, pourcentLipo(vbatMv));
+    if (Energie::simulee() || lipoReelle) {
+      char b[32];
+      snprintf(b, sizeof b, "%s %u,%02u V · %d %%", Energie::simulee() ? "Sim." : "LiPo", vbatMv / 1000,
+               (vbatMv % 1000) / 10, pourcentLipo(vbatMv));
       e += b;
+      if (niveauEnergie() == Niveau::Economie) e += " · éco";
+      else if (niveauEnergie() == Niveau::Critique) e += " · VIDE";
     } else {
       e += "USB";
     }
@@ -858,9 +984,9 @@ void remplirVueTour(VueTour& v) {
     LigneEtat& t = v.lignes[v.nbLignes++];            // la tour elle-même
     t.nom = "Tour";
     t.materiel = "NM-EPD-420";
-    bool lipo = vbatMv >= 2500 && vbatMv <= 4500;
+    bool lipo = Energie::simulee() || lipoReelle;
     t.alim = lipo ? String(vbatMv / 1000) + "," + String((vbatMv % 1000) / 100) + " V" : String("USB");
-    t.alimNote = lipo ? "LiPo " + String(pourcentLipo(vbatMv)) + " %" : String("");
+    t.alimNote = lipo ? String(Energie::simulee() ? "sim. " : "LiPo ") + String(pourcentLipo(vbatMv)) + " %" : String("");
     const EtatLora& el = lora.etat();
     t.barres = el.connecte ? barresSignal(el.rssi) : 0;
     t.signalTxt = el.rssi ? String(el.rssi) : String("—");
@@ -881,11 +1007,14 @@ void remplirVueTour(VueTour& v) {
       l.barres = barresSignal(c.rssi);
       l.signalTxt = c.vue ? String(c.rssi) : String("—");
       uint32_t age = ageCarte(c);
-      uint32_t periode = reglages.veilleS();
-      if (age == UINT32_MAX) { l.suivi = "ATTENTE"; l.alerte = false; }
-      else if (age <= 2 * periode + 120) { l.suivi = "REÇUE"; l.alerte = false; }
-      else if (age <= 6UL * 3600) { l.suivi = "RETARD"; l.alerte = true; }
-      else { l.suivi = "ABSENTE"; l.alerte = true; }
+      switch (c.suivi) {                             // automate de suivi (liaison locale)
+        case Suivi::Synchro:        l.suivi = "SYNCHRO";   l.alerte = false; break;
+        case Suivi::Retard:         l.suivi = "RETARD";    l.alerte = true;  break;
+        case Suivi::Recherche:      l.suivi = "RECHERCHE"; l.alerte = true;  break;
+        case Suivi::Absente:        l.suivi = "ABSENTE";   l.alerte = true;  break;
+        case Suivi::BatterieFaible: l.suivi = "BATT.";     l.alerte = true;  break;
+        default:                    l.suivi = age == UINT32_MAX ? "ATTENTE" : "REÇUE"; l.alerte = false;
+      }
       l.dernier = ageTexte(age);
     }
     char r[40];
@@ -922,6 +1051,7 @@ void rafraichirTour(bool forcer) {
   v = VueTour();
   remplirVueTour(v);
   ecran.afficherTour(v, complet);
+  Energie::ajouter(I_EPD, complet ? EPD_COMPLET_MS : EPD_PARTIEL_MS);
 }
 #endif
 
@@ -980,7 +1110,7 @@ void rafraichirEcran() {
 
 #if CARTE_TOUR
 void veilleTour();
-static void minuteTour(uint32_t ecouleS);
+static void minuteTour();
 #endif
 
 void entrerEnVeille() {
@@ -989,7 +1119,14 @@ void entrerEnVeille() {
   return;
 #endif
   uint32_t duree = reglages.veilleS();
-  journalf("Veille profonde pour %lu s\n", (unsigned long)duree);
+  bool creneau = locale.creneauConnu();
+  if (creneau) {                                     // réveil 1 s avant le créneau attribué par la tour
+    uint32_t maintenant = (uint32_t)Horloge::epoch();
+    uint32_t c = locale.prochainCreneau(maintenant + LOC_GARDE_S, reglages.veilleS());
+    duree = c - maintenant > 1 ? c - maintenant - 1 : 1;
+  }
+  journalf("Veille profonde pour %lu s%s\n", (unsigned long)duree, creneau ? " (jusqu'au créneau)" : "");
+  Energie::veilleProfonde(duree);
   Serial.flush();
   allumerLed(false);
   reseau.arreter();
@@ -1024,34 +1161,44 @@ void cycleRapide(uint8_t sda, uint8_t scl, bool busPartage) {
   batterie.demarrer();
   releves.demarrer();
   enCycleRapide = true;
+  vbatMv = lireVbat();
 #if CARTE_TOUR
-  minuteTour(dureeVeillePrevue);                     // (réveil d'une ancienne veille profonde)
+  secondesSansReleve += dureeVeillePrevue;           // (réveil d'une ancienne veille profonde)
+  secondesSansLora += dureeVeillePrevue;
+  minuteTour();
 #else
-  enregistrerReleve();
+  enregistrerReleve(true);                           // réveil au créneau : vers la tour aussi
   if (reglages.loraActif()) publierLora();
 #endif
   entrerEnVeille();
 }
 
 #if CARTE_TOUR
-// Durée jusqu'au début de la minute suivante (heure de l'écran)
-static uint32_t secondesJusquaMinute() {
-  uint32_t d = Horloge::valide() ? 60 - (uint32_t)(Horloge::epoch() % 60) : AFFICHAGE_TOUR_S;
-  return d < 5 ? d + 60 : d;
+// Période de l'écran : chaque minute ; 5 min en économie ; 1 h quand la batterie est presque vide
+static uint32_t periodeEcranS() {
+  switch (niveauEnergie()) {
+    case Niveau::Economie: return 300;
+    case Niveau::Critique: return 3600;
+    default:               return AFFICHAGE_TOUR_S;
+  }
+}
+// Durée jusqu'à la prochaine mise à jour de l'écran (début de minute)
+static uint32_t secondesJusquaEcran() {
+  uint32_t p = periodeEcranS();
+  uint32_t d = Horloge::valide() ? p - (uint32_t)(Horloge::epoch() % p) : p;
+  return d < 5 ? d + p : d;
 }
 
-// Réveil de la minute : relevé en flash au moins tous les quarts d'heure, LoRa toutes les veille_s,
+// Réveil de l'écran : relevé en flash au moins tous les quarts d'heure, LoRa toutes les veille_s,
 // sinon simple mesure pour l'écran ; puis mise à jour de l'écran
-static void minuteTour(uint32_t ecouleS) {
-  secondesSansReleve += ecouleS;
-  secondesSansLora += ecouleS;
+static void minuteTour() {
   uint32_t periodeJournal = min(reglages.veilleS(), TOUR_RELEVE_MAX_S);
+  vbatMv = lireVbat();
   if (secondesSansReleve + 30 >= periodeJournal) {       // 30 s de marge : la minute est arrondie
     enregistrerReleve();                             // gardé en flash, même sans réseau
     if (secondesSansLora + 30 >= reglages.veilleS() && reglages.loraActif()) publierLora();
   } else {
     capteurs.lire();
-    vbatMv = lireVbat();
   }
   rafraichirTour(true);
 }
@@ -1086,15 +1233,23 @@ void veilleTour() {
   ble.arreter();
   reseau.arreter();
   allumerLed(false);
-  if (TOUR_ECOUTE_CONTINUE && !locale.ecoute()) locale.ecouter();
+  uint32_t echeanceEcran = millis() + secondesJusquaEcran() * 1000;   // prochaine mise à jour de l'écran
   for (;;) {
-    bool ecoute = TOUR_ECOUTE_CONTINUE && locale.ecoute();
-    uint32_t duree = secondesJusquaMinute();
-    journalf("Veille légère pour %lu s%s\n", (unsigned long)duree, ecoute ? " (radio à l'écoute)" : "");
+    // Radio : écoute continue, ou seulement pendant la fenêtre d'une carte (automate de suivi)
+    ajusterEcoute(false);
+    bool ecoute = locale.ecoute();
+    int32_t resteEcran = (int32_t)(echeanceEcran - millis());
+    uint32_t duree = resteEcran > 1000 ? (resteEcran + 500) / 1000 : 1;
+    uint32_t changement = locale.secondesAvantChangement(epochOuZero());   // ouverture ou fin de fenêtre
+    bool parCreneau = changement < duree;
+    if (parCreneau) duree = max<uint32_t>(changement, 1);
+    journalf("Veille légère pour %lu s%s%s\n", (unsigned long)duree, ecoute ? " (radio à l'écoute)" : "",
+             parCreneau ? " (créneau)" : "");
     Serial.flush();
     lora.sauverSession();
     if (!ecoute) lora.couper();                      // radio coupée : réinitialisée au prochain envoi
     ecran.eteindre(ecoute);                          // AHT20 et audio coupés (radio aussi sans écoute)
+    Energie::courant(courantActuel(true));
     esp_sleep_enable_timer_wakeup((uint64_t)duree * 1000000ULL);
     gpio_wakeup_enable((gpio_num_t)BROCHE_BOUTON, GPIO_INTR_LOW_LEVEL);
     gpio_wakeup_enable((gpio_num_t)BROCHE_BOUTON2, GPIO_INTR_LOW_LEVEL);
@@ -1110,6 +1265,7 @@ void veilleTour() {
     // Qui a réveillé ? Lu tout de suite : un appui bref est déjà relâché quelques ms plus tard
     bool trameRecue = ecoute && digitalRead(BROCHE_DIO1) == HIGH;
     bool bootPresse = digitalRead(BROCHE_BOUTON) == LOW;
+    Energie::courant(courantActuel(false));
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     gpio_wakeup_disable((gpio_num_t)BROCHE_BOUTON);
     gpio_wakeup_disable((gpio_num_t)BROCHE_BOUTON2);
@@ -1122,11 +1278,11 @@ void veilleTour() {
       locale.reprendre();
     }
     uint32_t ecouleS = (millis() - avant + 500) / 1000;   // millis() continue pendant la veille légère
+    secondesSansReleve += ecouleS;
+    secondesSansLora += ecouleS;
     // Réveil par GPIO sans trame ni BOOT : c'est USER (même relâché depuis)
     bool userPresse = cause == ESP_SLEEP_WAKEUP_GPIO && !trameRecue && !bootPresse;
     if (trameRecue && !bootPresse && digitalRead(BROCHE_BOUTON2) != LOW) {   // trame de la liaison locale
-      secondesSansReleve += ecouleS;
-      secondesSansLora += ecouleS;
       locale.traiter();
       String ev = locale.evenement();
       if (ev.length()) {                             // demande d'appairage, carte ajoutée : à l'écran
@@ -1137,12 +1293,14 @@ void veilleTour() {
       }
       continue;
     }
+    if (cause == ESP_SLEEP_WAKEUP_TIMER && (int32_t)(echeanceEcran - millis()) > 1500) continue;   // créneau
 
     uint8_t sda = reglages.capteursSda(), scl = reglages.capteursScl();
     ecran.demarrer(false);                           // réalimente l'AHT20 et réveille l'e-paper
     capteurs.demarrer(sda, scl, false, &reglages.etalonnage());
     if (cause == ESP_SLEEP_WAKEUP_TIMER) {
-      minuteTour(ecouleS);
+      minuteTour();
+      echeanceEcran = millis() + secondesJusquaEcran() * 1000;
       continue;
     }
     journalln("Réveil par bouton : Bluetooth");      // USER ou BOOT
@@ -1153,12 +1311,11 @@ void veilleTour() {
       else appuiCourtTour(false);                    // dessiné juste après
       userIgnore = true;                             // loop() ne retraite pas cet appui
     }
-    secondesSansReleve += ecouleS;
-    secondesSansLora += ecouleS;
     derniereActiviteMs = millis();
     ble.demarrer(nomBluetooth().c_str());
     vbatMv = lireVbat();
     capteurs.lire();
+    ajusterEcoute(true);
     rafraichirTour(true);
     return;
   }
@@ -1257,6 +1414,9 @@ void setup() {
   if (BROCHE_LED >= 0) pinMode(BROCHE_LED, OUTPUT);
   allumerLed(false);                                 // LED éteinte hors connexion Bluetooth
   reglages.charger();
+  Energie::demarrer();
+  if (cause != ESP_SLEEP_WAKEUP_TIMER)              // (après une veille profonde : gardée en RTC)
+    Energie::simuler(reglages.batSim(), reglages.batMah(), reglages.batPct());
   locale.charger();
   if (!reglages.journal() && cause != ESP_SLEEP_WAKEUP_TIMER) Serial.println("Journal série désactivé (réactivable depuis le téléphone : Administration)");
   journalActif() = reglages.journal();
@@ -1290,13 +1450,14 @@ void setup() {
   appliquerComm();                                   // Wi-Fi et qualité d'air selon le mode
   ouvrirNvsConfig();
   configAPublier("demarrage");
-  enregistrerReleve();                               // un relevé à chaque démarrage
+  enregistrerReleve(true);                           // un relevé à chaque démarrage
   rafraichirEcran();                                 // avant le LoRa : la connexion prend quelques secondes
   if (reglages.loraActif()) publierLora();
 #if CARTE_TOUR
-  if (TOUR_ECOUTE_CONTINUE) locale.ecouter();
+  ajusterEcoute(true);
 #endif
   derniereActiviteMs = millis();
+  Energie::courant(courantActuel(false));
   rafraichirEcran();
   journalln(etatJson());
 }
@@ -1319,6 +1480,21 @@ void loop() {
   if (millis() - dernierAffichageMs >= 1000) {
     dernierAffichageMs = millis();
     suivreSecteur();
+    Energie::courant(courantActuel(false));
+#if CARTE_TOUR
+    ajusterEcoute(true);                             // éveillée : écoute (sauf batterie vide)
+#else
+    // Capteur éveillé : émission vers la tour à chaque créneau attribué
+    if (CARTE_LORA && locale.creneauConnu()) {
+      uint32_t maintenant = (uint32_t)Horloge::epoch();
+      if (!prochainLocal || prochainLocal > maintenant + reglages.veilleS() + LOC_GARDE_S)
+        prochainLocal = locale.prochainCreneau(maintenant, reglages.veilleS());
+      else if (maintenant >= prochainLocal) {
+        enregistrerReleve(true);
+        prochainLocal = locale.prochainCreneau(maintenant + LOC_GARDE_S, reglages.veilleS());
+      }
+    }
+#endif
     static uint8_t compteur = 0;
     // Mesures en direct toutes les 10 s seulement avec un téléphone connecté ; sinon les capteurs
     // restent alimentés (CCS811 chaud) mais ne sont lus qu'aux relevés, et l'écran montre le dernier.

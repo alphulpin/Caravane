@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonLocale.cpp — firmware CaravaneDemo, version 0.14.0 — dernière modification : 2026-12-12
+// LiaisonLocale.cpp — firmware CaravaneDemo, version 0.15.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -12,12 +12,40 @@ String CarteDistante::nom() const {
   return t;
 }
 
+const char* texteSuivi(Suivi s) {
+  switch (s) {
+    case Suivi::Synchro:        return "synchro";
+    case Suivi::Retard:         return "retard";
+    case Suivi::Recherche:      return "recherche";
+    case Suivi::Absente:        return "absente";
+    case Suivi::BatterieFaible: return "batterie_faible";
+    default:                    return "inconnu";
+  }
+}
+
+// Plus petit instant t > apres tel que t ≡ decalage (mod periode)
+static uint32_t creneauApres(uint32_t apres, uint16_t periode, uint16_t decalage) {
+  if (!periode) return 0;
+  uint32_t d = decalage % periode;
+  uint32_t base = apres - (apres % periode) + d;
+  while (base <= apres) base += periode;
+  return base;
+}
+
 #if !CONFIG_IDF_TARGET_ESP32S3
 
 // ---------- V2 : pas de radio LoRa ----------
 void LiaisonLocale::charger() {}
 void LiaisonLocale::oublier() {}
-bool LiaisonLocale::envoyerReleve(const Releve&) { return false; }
+bool LiaisonLocale::envoyerReleve(const Releve&, uint16_t) { return false; }
+bool LiaisonLocale::envoyerDernier(uint8_t, uint16_t) { return false; }
+bool LiaisonLocale::creneauConnu() const { return false; }
+uint32_t LiaisonLocale::prochainCreneau(uint32_t, uint16_t) const { return 0; }
+void LiaisonLocale::arreterEcoute() {}
+void LiaisonLocale::suivre(uint32_t, bool) {}
+bool LiaisonLocale::ecouteRequise(uint32_t) const { return false; }
+uint32_t LiaisonLocale::secondesAvantChangement(uint32_t) const { return UINT32_MAX; }
+void LiaisonLocale::chercherAbsentes() {}
 bool LiaisonLocale::demanderAppairage() { return false; }
 void LiaisonLocale::ecouter() {}
 void LiaisonLocale::suspendre() {}
@@ -47,6 +75,7 @@ void LiaisonLocale::restaurer() {}
 #include "Releves.h"
 #include "Horloge.h"
 #include "Identite.h"
+#include "Energie.h"
 
 // ---------- Radio (voir docs/liaison-locale.md) ----------
 static constexpr float   FREQ_MHZ = 869.525f;   // sous-bande à 10 % de temps d'émission
@@ -67,6 +96,12 @@ static void u16(uint8_t* p, uint16_t v) { p[0] = v & 0xFF; p[1] = v >> 8; }
 static void u32(uint8_t* p, uint32_t v) { for (uint8_t i = 0; i < 4; i++) p[i] = (v >> (8 * i)) & 0xFF; }
 static uint16_t lu16(const uint8_t* p) { return p[0] | (p[1] << 8); }
 static uint32_t lu32(const uint8_t* p) { return p[0] | (p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+
+static void compterEmission(SX1262* r, size_t n) { Energie::ajouter(I_EMISSION, r->getTimeOnAir(n) / 1000); }
+static uint16_t decalageDe(uint8_t i, uint16_t periode) {   // 5 s, 15 s, 25 s… dans la période
+  uint16_t d = (5 + 10 * i) % periode;
+  return d ? d : 1;
+}
 
 static int aleatoire(void*, unsigned char* sortie, size_t n) { esp_fill_random(sortie, n); return 0; }
 
@@ -180,6 +215,7 @@ void LiaisonLocale::charger() {
   Preferences nvs;
   nvs.begin("locale", true);
   _appairee = nvs.getBytes("cle", _cle, 16) == 16;
+  _decalage = CARTE_TOUR ? 0 : nvs.getUShort("creneau", 0);
   _nb = 0;
 #if CARTE_TOUR
   uint8_t liste[LOC_CARTES_MAX * 6];
@@ -192,6 +228,9 @@ void LiaisonLocale::charger() {
   char noms[LOC_CARTES_MAX * 13] = {};
   nvs.getBytes("noms", noms, sizeof noms);
   for (uint8_t i = 0; i < _nb; i++) { memcpy(_cartes[i].libelle, noms + 13 * i, 12); _cartes[i].libelle[12] = 0; }
+  uint16_t per[LOC_CARTES_MAX] = {};
+  nvs.getBytes("periodes", per, sizeof per);
+  for (uint8_t i = 0; i < _nb; i++) _cartes[i].periode = per[i];
   _pression = nvs.getChar("pression", -1);
   if (_pression >= _nb) _pression = -1;
 #endif
@@ -218,11 +257,14 @@ void LiaisonLocale::oublier() {
   nvs.remove("cartes");
   nvs.remove("noms");
   nvs.remove("pression");
+  nvs.remove("periodes");
   _nb = 0;
   _pression = -1;
   journalln("Liaison locale : cartes oubliées");
 #else
   nvs.remove("cle");
+  nvs.remove("creneau");
+  _decalage = 0;
   _appairee = false;
   _reseau = 0;
   journalln("Liaison locale : clé oubliée, carte non appairée");
@@ -248,45 +290,90 @@ bool LiaisonLocale::configurerRadio(int8_t puissance) {
 
 // ---------- Capteur ----------
 
-bool LiaisonLocale::envoyerReleve(const Releve& rel) {
-  if (!_appairee || CARTE_TOUR) return false;
-  if (!configurerRadio(PUISSANCE)) return false;
+// Émet la trame puis écoute 1,5 s ; true si un accusé valide de la tour est arrivé (dans a, na)
+bool LiaisonLocale::emettreEtAttendre(uint8_t* t, size_t n, uint16_t numero, uint16_t cpt, uint8_t* a, size_t& na) {
   SX1262* radio = Lora::radioPrete();
-  uint8_t corps[64];
-  size_t nc = trameReleve(rel, corps);             // format du port 1 ; on retire l'octet de version
-  uint8_t t[EN_TETE + 2 + 64 + SIGNATURE];
-  uint16_t numero = _serie[4] << 8 | _serie[5];
-  uint16_t cpt = prochainCompteur();
-  enTete(t, T_RELEVE, _reseau, numero, cpt);
-  size_t n = EN_TETE;
-  t[n++] = 0;                                      // version de réglages appliquée (aucune pour l'instant)
-  t[n++] = (rel.secteur() ? 0x01 : 0) | (_sansAccuse >= 4 ? 0x02 : 0) | (Horloge::valide() ? 0 : 0x04);
-  memcpy(t + n, corps + 1, nc - 1);
-  n += nc - 1;
-  signer(_cle, t, n, t + n);
-  n += SIGNATURE;
-
+  na = 0;
   int16_t e = radio->transmit(t, n);
+  compterEmission(radio, n);
   if (e != RADIOLIB_ERR_NONE) { journalf("Liaison locale : émission impossible (code %d)\n", e); return false; }
-  uint8_t a[64];
-  e = radio->receive(a, sizeof a, FENETRE_ACCUSE_MS);
-  size_t na = e == RADIOLIB_ERR_NONE ? radio->getPacketLength(false) : 0;
+  uint32_t debut = millis();
+  e = radio->receive(a, 64, FENETRE_ACCUSE_MS);
+  Energie::ajouter(I_ECOUTE, millis() - debut);
+  na = e == RADIOLIB_ERR_NONE ? radio->getPacketLength(false) : 0;
   radio->sleep();
   bool ok = na >= EN_TETE + 13 + SIGNATURE && a[0] == ((VERSION << 4) | T_ACCUSE) &&
             lu16(a + 1) == _reseau && lu16(a + 3) == numero && lu16(a + 5) == cpt && signatureValide(_cle, a, na);
-  if (!ok) {
-    if (_sansAccuse < 255) _sansAccuse++;
-    journalf("Liaison locale : relevé n°%lu envoyé, pas d'accusé de la tour\n", (unsigned long)rel.numero);
-    return false;
-  }
+  if (!ok) { if (_sansAccuse < 255) _sansAccuse++; return false; }
   _sansAccuse = 0;
   uint32_t heure = lu32(a + EN_TETE);
   if (heure && (!Horloge::valide() || llabs((long long)Horloge::epoch() - (long long)heure) > 1)) {
     Horloge::regler((int64_t)heure);
     journalf("Liaison locale : heure recalée sur la tour (%s)\n", Horloge::iso8601((time_t)heure).c_str());
   }
+  uint16_t dec = lu16(a + EN_TETE + 8);             // créneau attribué (0 = aucun : tour 0.14)
+  if (dec != _decalage) {
+    _decalage = dec;
+    Preferences nvs;
+    nvs.begin("locale", false);
+    nvs.putUShort("creneau", dec);
+    nvs.end();
+    journalf("Liaison locale : créneau attribué par la tour : %u s dans la période\n", dec);
+  }
+  return true;
+}
+
+bool LiaisonLocale::creneauConnu() const { return !CARTE_TOUR && _appairee && _decalage && Horloge::valide(); }
+
+uint32_t LiaisonLocale::prochainCreneau(uint32_t apres, uint16_t periode) const {
+  return creneauApres(apres, periode, _decalage);
+}
+
+bool LiaisonLocale::envoyerReleve(const Releve& rel, uint16_t periode) {
+  if (!_appairee || CARTE_TOUR) return false;
+  if (!configurerRadio(PUISSANCE)) return false;
+  uint8_t corps[64];
+  size_t nc = trameReleve(rel, corps);             // format du port 1 ; on retire l'octet de version
+  uint8_t t[EN_TETE + 2 + 64 + 2 + SIGNATURE];
+  uint16_t numero = _serie[4] << 8 | _serie[5];
+  uint16_t cpt = prochainCompteur();
+  enTete(t, T_RELEVE, _reseau, numero, cpt);
+  size_t n = EN_TETE;
+  t[n++] = 0;                                      // version de réglages appliquée (aucune pour l'instant)
+  t[n++] = (rel.secteur() ? 0x01 : 0) | (_sansAccuse >= 4 ? 0x02 : 0) | (Horloge::valide() ? 0 : 0x04) |
+           (creneauConnu() ? 0x08 : 0);
+  memcpy(t + n, corps + 1, nc - 1);
+  n += nc - 1;
+  u16(t + n, periode); n += 2;                     // période des réveils (0.15.0 ; ignorée par la tour 0.14)
+  signer(_cle, t, n, t + n);
+  n += SIGNATURE;
+  uint8_t a[64];
+  size_t na;
+  if (!emettreEtAttendre(t, n, numero, cpt, a, na)) {
+    journalf("Liaison locale : relevé n°%lu envoyé, pas d'accusé de la tour\n", (unsigned long)rel.numero);
+    return false;
+  }
   journalf("Liaison locale : relevé n°%lu acquitté par la tour\n", (unsigned long)rel.numero);
   return true;
+}
+
+bool LiaisonLocale::envoyerDernier(uint8_t raison, uint16_t mv) {
+  if (!_appairee || CARTE_TOUR) return false;
+  if (!configurerRadio(PUISSANCE)) return false;
+  uint8_t t[EN_TETE + 3 + SIGNATURE];
+  uint16_t numero = _serie[4] << 8 | _serie[5];
+  uint16_t cpt = prochainCompteur();
+  enTete(t, T_DERNIER, _reseau, numero, cpt);
+  size_t n = EN_TETE;
+  t[n++] = raison;
+  u16(t + n, mv); n += 2;
+  signer(_cle, t, n, t + n);
+  n += SIGNATURE;
+  uint8_t a[64];
+  size_t na;
+  bool ok = emettreEtAttendre(t, n, numero, cpt, a, na);
+  journalf("Liaison locale : dernier message (batterie %u mV) %s\n", mv, ok ? "acquitté par la tour" : "sans accusé");
+  return ok;
 }
 
 bool LiaisonLocale::demanderAppairage() {
@@ -303,11 +390,12 @@ bool LiaisonLocale::demanderAppairage() {
   size_t n = EN_TETE;
   memcpy(t + n, _serie, 6); n += 6;
   t[n++] = 2;                                      // type de carte : 1 V2, 2 V3, 3 tour, 4 capteur simple
-  t[n++] = 0; t[n++] = 13; t[n++] = 0;             // firmware 0.13.0
+  t[n++] = 0; t[n++] = 15; t[n++] = 0;             // firmware 0.15.0
   t[n++] = 0;                                      // grandeurs mesurées (masque) : à venir
   memcpy(t + n, pub, 32); n += 32;
 
   int16_t e = radio->transmit(t, n);
+  compterEmission(radio, n);
   if (e != RADIOLIB_ERR_NONE) { journalf("Liaison locale : émission impossible (code %d)\n", e); return false; }
   journalln("Liaison locale : demande d'appairage envoyée");
   // (la réponse n'arrive que si la tour cherche des cartes et que la carte a été acceptée par USER)
@@ -356,6 +444,13 @@ void LiaisonLocale::ecouter() {
   } else journalf("Liaison locale : réception impossible (code %d)\n", e);
 }
 
+void LiaisonLocale::arreterEcoute() {
+  if (!_ecoute) return;
+  _ecoute = false;
+  SX1262* radio = Lora::radioPrete();
+  if (radio) { radio->standby(); radio->sleep(); }
+}
+
 // En veille légère, le réveil par DIO1 passe la broche en interruption « sur niveau » : une
 // interruption attachée se déclencherait en boucle tant que DIO1 est haute. On la retire avant la
 // veille et on la remet au réveil ; traiter() lit aussi le niveau de DIO1.
@@ -373,6 +468,7 @@ void LiaisonLocale::ouvrirAppairage(uint32_t ms) {
   _appairageJusqua = millis() + ms;
   _appairageOuvertFlag = true;
   journalln("Liaison locale : recherche de nouvelles cartes pendant 2 min");
+  chercherAbsentes();
 }
 
 bool LiaisonLocale::appairageOuvert() const {
@@ -488,51 +584,103 @@ bool LiaisonLocale::traiter() {
     uint8_t type = t[0] & 0x0F;
     if (type == T_RELEVE) { repondreReleve(t, n, rssi, snr); traitee = true; }
     else if (type == T_APPAIRAGE) { repondreAppairage(t, n); traitee = true; }
+    else if (type == T_DERNIER) { repondreDernier(t, n, rssi, snr); traitee = true; }
   }
   recu = false;                                    // l'émission de la réponse a pu lever DIO1
   radio->startReceive();
   return traitee;
 }
 
-void LiaisonLocale::repondreReleve(const uint8_t* t, size_t n, int16_t rssi, float snr) {
-  if (lu16(t + 1) != _reseau || !signatureValide(_cle, t, n) || n < EN_TETE + 2 + 6 + SIGNATURE) return;
+// Trame signée d'une carte appairée, pas rejouée : true et i = indice de la carte
+bool LiaisonLocale::accepterTrame(const uint8_t* t, size_t n, size_t minimum, int8_t& i) {
+  if (n < minimum || lu16(t + 1) != _reseau || !signatureValide(_cle, t, n)) return false;
   uint16_t numero = lu16(t + 3), cpt = lu16(t + 5);
-  int8_t i = chercherNumero(numero);
-  if (i < 0) return;                               // signée avec notre clé, mais carte inconnue : on ignore
+  i = chercherNumero(numero);
+  if (i < 0) return false;                         // signée avec notre clé, mais carte inconnue : on ignore
   CarteDistante& c = _cartes[i];
   if (c.compteurConnu) {
     uint16_t ecart = cpt - c.compteur;
-    if (ecart == 0 || ecart > 30000) { journalf("Liaison locale : trame rejouée ignorée (%s)\n", c.nom().c_str()); return; }
+    if (ecart == 0 || ecart > 30000) { journalf("Liaison locale : trame rejouée ignorée (%s)\n", c.nom().c_str()); return false; }
   }
-  // Réponse d'abord : le capteur n'écoute que 1,5 s
+  c.compteur = cpt;
+  c.compteurConnu = true;
+  return true;
+}
+
+// Accusé : heure, créneau attribué (le capteur n'écoute que 1,5 s : à envoyer tout de suite)
+void LiaisonLocale::accuser(const uint8_t* t, uint8_t i, uint32_t heure) {
+  CarteDistante& c = _cartes[i];
+  c.decalage = c.periode ? decalageDe(i, c.periode) : 0;
   uint8_t a[EN_TETE + 13 + SIGNATURE];
-  enTete(a, T_ACCUSE, _reseau, numero, cpt);
+  enTete(a, T_ACCUSE, _reseau, lu16(t + 3), lu16(t + 5));
   size_t k = EN_TETE;
-  uint32_t heure = Horloge::valide() ? (uint32_t)Horloge::epoch() : 0;
   u32(a + k, heure); k += 4;
   u16(a + k, 0); k += 2;                           // millisecondes (pas encore utilisées)
-  u16(a + k, 0); k += 2;                           // période attribuée (0 = inchangée ; étape 4)
-  u16(a + k, 0); k += 2;                           // décalage du créneau (étape 4)
+  u16(a + k, 0); k += 2;                           // période attribuée (0 = celle de la carte)
+  u16(a + k, c.decalage); k += 2;                  // décalage du créneau dans la période
   a[k++] = 0;                                      // version des réglages joints : aucun
   a[k++] = 0; a[k++] = 0;                          // (réservé)
   signer(_cle, a, k, a + k);
   k += SIGNATURE;
   delay(30);
-  Lora::radioPrete()->transmit(a, k);
+  SX1262* radio = Lora::radioPrete();
+  radio->transmit(a, k);
+  compterEmission(radio, k);
+}
+
+void LiaisonLocale::rechercher(CarteDistante& c, uint32_t maintenant, uint32_t duree) {
+  c.suivi = Suivi::Recherche;
+  c.finRecherche = maintenant + duree;
+  c.derniereRecherche = maintenant;
+  journalf("Liaison locale : recherche de %s pendant %lu min\n", c.affiche().c_str(), (unsigned long)(duree + 59) / 60);
+}
+
+// Trame reçue : la carte est synchronisée, prochain créneau attendu
+void LiaisonLocale::synchroniser(CarteDistante& c, uint32_t heure) {
+  Suivi avant = c.suivi;
+  c.suivi = Suivi::Synchro;
+  c.manques = 0;
+  uint16_t p = c.periodeOuDefaut();
+  c.marge = margeBase(p);
+  if (!heure) c.prochain = 0;
+  else if (c.periode && c.decalage) c.prochain = creneauApres(heure + LOC_GARDE_S, p, c.decalage);
+  else c.prochain = heure + p;
+  if (avant == Suivi::Absente || avant == Suivi::BatterieFaible || avant == Suivi::Recherche || avant == Suivi::Retard)
+    journalf("Liaison locale : %s de nouveau synchronisée\n", c.affiche().c_str());
+}
+
+void LiaisonLocale::enregistrerPeriodes() {
+  uint16_t per[LOC_CARTES_MAX] = {};
+  for (uint8_t i = 0; i < _nb; i++) per[i] = _cartes[i].periode;
+  Preferences nvs;
+  nvs.begin("locale", false);
+  nvs.putBytes("periodes", per, sizeof per);
+  nvs.end();
+}
+
+void LiaisonLocale::repondreReleve(const uint8_t* t, size_t n, int16_t rssi, float snr) {
+  int8_t i;
+  if (!accepterTrame(t, n, EN_TETE + 2 + 6 + SIGNATURE, i)) return;
+  CarteDistante& c = _cartes[i];
+  const uint8_t* p = t + EN_TETE + 2;              // n° de relevé, drapeaux, n, voies
+  size_t finCorps = EN_TETE + 2 + 6 + 3 * (size_t)p[5];
+  uint8_t nb = min<uint8_t>(p[5], LOC_VOIES_MAX);
+  if (finCorps + SIGNATURE > n) nb = 0;
+  else if (finCorps + 2 + SIGNATURE <= n) {        // période annoncée (capteurs 0.15.0)
+    uint16_t per = lu16(t + finCorps);
+    if (per >= 30 && per != c.periode) { c.periode = per; enregistrerPeriodes(); }
+  }
+  uint32_t heure = Horloge::valide() ? (uint32_t)Horloge::epoch() : 0;
+  accuser(t, i, heure);                            // réponse d'abord : le capteur n'écoute que 1,5 s
 
   // Puis on range la valeur
-  c.compteur = cpt;
-  c.compteurConnu = true;
   c.vue = true;
   c.recuLe = heure;
   c.recuMs = millis();
   c.rssi = rssi;
   c.snr = snr;
   c.etat = t[EN_TETE + 1];
-  const uint8_t* p = t + EN_TETE + 2;              // n° de relevé, drapeaux, n, voies
   c.releve = lu32(p);
-  uint8_t nb = min<uint8_t>(p[5], LOC_VOIES_MAX);
-  if (EN_TETE + 2 + 6 + 3 * (size_t)nb + SIGNATURE > n) nb = 0;
   c.nb = nb;
   for (uint8_t v = 0; v < nb; v++) { c.voies[v] = p[6 + 3 * v]; c.valeurs[v] = (int16_t)lu16(p + 7 + 3 * v); }
   Releve r = {};                                   // dans le journal de la tour (historiques)
@@ -542,9 +690,114 @@ void LiaisonLocale::repondreReleve(const uint8_t* t, size_t n, int16_t rssi, flo
   r.nb = nb;
   memcpy(r.voies, c.voies, nb);
   memcpy(r.valeurs, c.valeurs, nb * sizeof(int16_t));
-  _journal.ajouter(numero, r);
-  journalf("Liaison locale : relevé n°%lu de %s (%d dBm, SNR %.1f, %u valeurs)\n",
-           (unsigned long)c.releve, c.nom().c_str(), rssi, snr, nb);
+  _journal.ajouter(c.numero(), r);
+  synchroniser(c, heure);
+  journalf("Liaison locale : relevé n°%lu de %s (%d dBm, SNR %.1f, %u valeurs%s)\n",
+           (unsigned long)c.releve, c.nom().c_str(), rssi, snr, nb, (c.etat & 0x08) ? ", à son créneau" : "");
+}
+
+void LiaisonLocale::repondreDernier(const uint8_t* t, size_t n, int16_t rssi, float snr) {
+  int8_t i;
+  if (!accepterTrame(t, n, EN_TETE + 3 + SIGNATURE, i)) return;
+  CarteDistante& c = _cartes[i];
+  uint32_t heure = Horloge::valide() ? (uint32_t)Horloge::epoch() : 0;
+  accuser(t, i, heure);
+  c.vue = true;
+  c.recuLe = heure;
+  c.recuMs = millis();
+  c.rssi = rssi;
+  c.snr = snr;
+  c.dernierMv = lu16(t + EN_TETE + 1);
+  c.suivi = Suivi::BatterieFaible;
+  char b[64];
+  snprintf(b, sizeof b, "%s : batterie faible (%u,%02u V)", c.affiche().c_str(), c.dernierMv / 1000, (c.dernierMv % 1000) / 10);
+  _evenement = b;
+  journalf("Liaison locale : dernier message de %s, batterie %u mV\n", c.nom().c_str(), c.dernierMv);
+}
+
+// ---------- Automate de suivi des cartes ----------
+
+void LiaisonLocale::suivre(uint32_t maintenant, bool externe) {
+  if (!CARTE_TOUR) return;
+  if (!_journal.pret() && _journal.demarrer()) restaurer();
+  if (!maintenant) return;                         // sans heure, pas de créneaux : la tour écoute en continu
+  for (uint8_t i = 0; i < _nb; i++) {
+    CarteDistante& c = _cartes[i];
+    uint16_t p = c.periodeOuDefaut();
+    switch (c.suivi) {
+      case Suivi::Inconnu:                         // démarrage de la tour
+        if (c.periode) {                           // période connue : on attend la carte à son créneau
+          c.suivi = Suivi::Synchro;
+          c.manques = 0;
+          c.marge = margeBase(p);
+          c.decalage = decalageDe(i, p);
+          c.prochain = creneauApres(maintenant, p, c.decalage);
+        } else rechercher(c, maintenant, 2UL * p);
+        break;
+      case Suivi::Synchro:
+      case Suivi::Retard:
+        if (!c.prochain) { rechercher(c, maintenant, 2UL * p); break; }
+        while (maintenant > c.prochain + c.marge + LOC_LATENCE_S) {   // créneau manqué
+          c.manques++;
+          c.marge = (uint16_t)min<uint32_t>(2UL * c.marge, 65535);
+          c.prochain += p;
+          c.suivi = Suivi::Retard;
+          journalf("Liaison locale : %s n'a pas émis à son créneau (%u manqué%s), fenêtre ± %u s\n",
+                   c.affiche().c_str(), c.manques, c.manques > 1 ? "s" : "", c.marge);
+          if (2UL * c.marge >= p) { rechercher(c, maintenant, 2UL * p); break; }
+        }
+        break;
+      case Suivi::Recherche:
+        if (maintenant >= c.finRecherche) {
+          c.suivi = Suivi::Absente;
+          journalf("Liaison locale : %s absente (plus d'écoute programmée)\n", c.affiche().c_str());
+        }
+        break;
+      case Suivi::Absente:                         // courte recherche toutes les 6 h sur batterie
+        if (!externe && maintenant - c.derniereRecherche >= 6UL * 3600) rechercher(c, maintenant, p);
+        break;
+      case Suivi::BatterieFaible:
+        break;
+    }
+  }
+}
+
+bool LiaisonLocale::ecouteRequise(uint32_t maintenant) const {
+  if (!CARTE_TOUR) return false;
+  if (appairageOuvert() || !maintenant) return true;
+  for (uint8_t i = 0; i < _nb; i++) {
+    const CarteDistante& c = _cartes[i];
+    if (c.suivi == Suivi::Recherche) return true;
+    if ((c.suivi == Suivi::Synchro || c.suivi == Suivi::Retard) && c.prochain &&
+        maintenant + 1 >= c.prochain - c.marge && maintenant <= c.prochain + c.marge + LOC_LATENCE_S) return true;
+  }
+  return false;
+}
+
+uint32_t LiaisonLocale::secondesAvantChangement(uint32_t maintenant) const {
+  uint32_t m = UINT32_MAX;
+  if (!CARTE_TOUR) return m;
+  if (appairageOuvert()) m = (_appairageJusqua - millis()) / 1000 + 1;
+  if (!maintenant) return m;
+  for (uint8_t i = 0; i < _nb; i++) {
+    const CarteDistante& c = _cartes[i];
+    if (c.suivi == Suivi::Recherche && c.finRecherche > maintenant) m = min(m, c.finRecherche - maintenant);
+    if ((c.suivi == Suivi::Synchro || c.suivi == Suivi::Retard) && c.prochain) {
+      uint32_t debut = c.prochain - c.marge, fin = c.prochain + c.marge + LOC_LATENCE_S;
+      if (maintenant < debut) m = min(m, debut - maintenant);
+      else if (maintenant <= fin) m = min(m, fin - maintenant + 1);
+    }
+  }
+  return m;
+}
+
+void LiaisonLocale::chercherAbsentes() {
+  if (!CARTE_TOUR || !Horloge::valide()) return;
+  uint32_t maintenant = (uint32_t)Horloge::epoch();
+  for (uint8_t i = 0; i < _nb; i++) {
+    CarteDistante& c = _cartes[i];
+    if (c.suivi == Suivi::Absente || c.suivi == Suivi::BatterieFaible) rechercher(c, maintenant, c.periodeOuDefaut());
+  }
 }
 
 void LiaisonLocale::repondreAppairage(const uint8_t* t, size_t n) {
@@ -579,6 +832,7 @@ void LiaisonLocale::repondreAppairage(const uint8_t* t, size_t n) {
   if (!chiffrer(cleSession, a, EN_TETE, clair, sizeof clair, a + EN_TETE + 32, a + EN_TETE + 32 + sizeof clair)) return;
   delay(30);
   Lora::radioPrete()->transmit(a, sizeof a);
+  compterEmission(Lora::radioPrete(), sizeof a);
 
   int8_t i = chercher(serie);
   if (i < 0 && _nb < LOC_CARTES_MAX) {

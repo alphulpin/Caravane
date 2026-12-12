@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Config.h — firmware CaravaneDemo, version 0.14.1 — dernière modification : 2026-12-12
+// Config.h — firmware CaravaneDemo, version 0.15.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -45,6 +45,12 @@ constexpr uint8_t EPD_SCK = 2, EPD_MOSI = 1, EPD_CS = 46, EPD_DC = 4, EPD_RST = 
 // Périphériques à couper pendant la veille (audio, ampli)
 constexpr uint8_t BROCHE_CODEC_EN = 44, BROCHE_AMPLI_EN = 41;
 constexpr uint32_t AFFICHAGE_TOUR_S = 60;    // l'écran se met à jour chaque minute (heure)
+// Courants estimés (mA) pour l'estimateur de consommation (Energie.h) : ordres de grandeur, à
+// corriger d'après une mesure réelle
+constexpr float I_ACTIF = 32.0f, I_BLE = 8.0f, I_WIFI = 70.0f, I_VEILLE = 0.6f;
+constexpr float I_ECOUTE = 5.3f, I_EMISSION = 45.0f;      // radio SX1262 : réception, émission 14 dBm
+constexpr float I_EPD = 5.0f;                             // e-paper pendant un rafraîchissement
+constexpr uint32_t EPD_PARTIEL_MS = 800, EPD_COMPLET_MS = 3000;
 #elif CONFIG_IDF_TARGET_ESP32S3
 // ---------- Heltec WiFi LoRa 32 V3 (ESP32-S3) ----------
 #define CARTE_TOUR 0
@@ -66,6 +72,9 @@ constexpr uint8_t DEFAUT_CAPTEURS_SDA = 41;   // J3 broche 15
 constexpr uint8_t DEFAUT_CAPTEURS_SCL = 42;   // J3 broche 16
 constexpr uint8_t DEFAUT_SECTEUR      = 7;    // J2 broche 12
 constexpr int8_t  BROCHE_LORA_EN  = -1;       // radio toujours alimentée
+constexpr float I_ACTIF = 50.0f, I_BLE = 8.0f, I_WIFI = 70.0f, I_VEILLE = 0.03f;   // veille profonde
+constexpr float I_ECOUTE = 5.3f, I_EMISSION = 45.0f, I_EPD = 0.0f;
+constexpr uint32_t EPD_PARTIEL_MS = 0, EPD_COMPLET_MS = 0;
 #else
 // ---------- Heltec WiFi Kit 32 V2 / WiFi LoRa 32 V2 (ESP32) ----------
 #define CARTE_TOUR 0
@@ -87,6 +96,9 @@ constexpr uint8_t DEFAUT_CAPTEURS_SDA = 4;
 constexpr uint8_t DEFAUT_CAPTEURS_SCL = 15;
 constexpr uint8_t DEFAUT_SECTEUR      = 32;   // broche RTC : peut réveiller la carte
 constexpr int8_t  BROCHE_LORA_EN  = -1;
+constexpr float I_ACTIF = 60.0f, I_BLE = 10.0f, I_WIFI = 80.0f, I_VEILLE = 0.05f;
+constexpr float I_ECOUTE = 0.0f, I_EMISSION = 0.0f, I_EPD = 0.0f;
+constexpr uint32_t EPD_PARTIEL_MS = 0, EPD_COMPLET_MS = 0;
 #endif
 
 constexpr uint8_t BROCHE_BOUTON = 0;     // bouton USER/PRG (BOOT sur la tour), actif à l'état bas
@@ -105,7 +117,7 @@ constexpr int8_t BROCHE_BOUTON2 = -1;
 #define NOM_DEFAUT "Hello world"          // affiché tant que la carte n'a pas de nom
 #define SB_TABLE_DEFAUT "caravane_releves"
 #define SB_TABLE_CONFIG "caravane_config"   // configuration publiée au démarrage, à chaque changement et chaque jour
-#define FIRMWARE_VERSION "0.14.1"
+#define FIRMWARE_VERSION "0.15.0"
 constexpr uint32_t CONFIG_PERIODE_S = 24UL * 3600;  // battement de cœur de la configuration
 constexpr uint32_t INACTIVITE_DEFAUT_S = 5 * 60;   // avant mise en veille profonde
 constexpr uint32_t VEILLE_DEFAUT_S     = 15 * 60;  // durée de la veille profonde
@@ -119,6 +131,13 @@ constexpr uint32_t RELEVE_MIN_S     = 60,  RELEVE_MAX_S     = 86400;
 constexpr size_t   NOM_LONGUEUR_MAX = 21;          // une ligne d'écran
 constexpr uint16_t RELEVES_CAPACITE = 1000;        // relevés gardés en flash (≈10 jours à 4 par heure)
 constexpr uint8_t  RELEVES_PAR_LOT  = 10;          // relevés par envoi Supabase
+
+// Énergie (Energie.h) : capacité par défaut de la batterie (réelle ou simulée) et seuils de la LiPo
+constexpr uint16_t CAPACITE_DEFAUT_MAH = 1000;
+constexpr uint8_t  SEUIL_ECONOMIE_PCT = 20;       // tour : créneaux imposés, écran toutes les 5 min
+constexpr uint8_t  SEUIL_CRITIQUE_PCT = 5;        // tour : radio coupée ; capteur : dernier message
+// Écoute de la liaison locale par la tour
+enum class ModeEcoute : uint8_t { Auto = 0, Continue = 1, Creneaux = 2 };
 
 // Modes de communication
 enum class ModeComm : uint8_t { Aucun = 0, Wifi = 1, Lora = 2, WifiLora = 3 };
@@ -142,6 +161,8 @@ enum class ModeComm : uint8_t { Aucun = 0, Wifi = 1, Lora = 2, WifiLora = 3 };
 #define CLE_CAPTEURS   "capteurs_liste" // liste des capteurs [{nom,type,adr,grandeurs,etal}] (remplace la liste)
 #define CLE_ETALONNAGE "etalonnage"    // {"temp_c":{"pente":1,"decalage":-1.5},...} : valeur = pente × brute + décalage
 #define CLE_RELEVE     "releve_s"      // période des relevés quand la carte reste éveillée, en secondes
+#define CLE_ECOUTE     "ecoute"        // tour : "auto" (continue sur alimentation externe, créneaux sur batterie) | "continue" | "creneaux"
+#define CLE_BAT_SIM    "bat_sim"       // {"actif":true,"mah":1000,"pct":100} : batterie simulée (essais sur USB)
 #define CLE_DEFAUT     "defaut"        // true = temporisations d'origine (nom, Wi-Fi, Supabase, broches conservés)
 // Administration
 #define CLE_COMM       "comm"          // "aucun" | "wifi" | "lora" | "wifi_lora"

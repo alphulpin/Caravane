@@ -70,6 +70,25 @@ Réglages par Bluetooth (en attendant leur place dans le client web) :
 `{"cmd":"locale_nom","carte":"3B2F28","nom":"Chambre"}`, `{"cmd":"locale_pression","carte":"Chambre"}`
 (`"carte":""` = choix automatique), `{"cmd":"page"}` (page suivante).
 
+## Énergie et batterie simulée (0.15.0)
+
+- **Estimateur** : la carte compte le temps passé dans chaque état (actif, Bluetooth, veille légère,
+  radio à l'écoute) et les impulsions (émissions, rafraîchissements de l'écran). Les courants sont des
+  ordres de grandeur (`Config.h`, `I_*`) : à corriger après une mesure au multimètre. La section
+  Énergie du client web affiche la moyenne sur 1 h, le total et l'autonomie estimée.
+- **Batterie simulée** : pour essayer le fonctionnement sur batterie avec la tour sur USB. La charge
+  d'une batterie fictive diminue de la consommation estimée ; la tension LiPo lue est remplacée
+  (bandeau : « Sim. 4,02 V · 85 % »). La charge simulée est gardée en flash tous les quarts d'heure.
+- **Niveaux** : alimentation externe (pas de LiPo, pas de simulation) → écoute continue ; batterie →
+  créneaux (réglage *auto*) ; sous 20 % → économie : créneaux imposés, écran toutes les 5 min ;
+  sous 5 % → radio coupée (ni liaison locale ni LoRaWAN), écran toutes les heures.
+
+| Commande Bluetooth | Effet |
+|---|---|
+| `{"ecoute":"auto"}` / `"continue"` / `"creneaux"` | écoute de la liaison locale |
+| `{"bat_sim":{"actif":true,"mah":1000,"pct":100}}` | batterie simulée (capacité, charge de départ) |
+| `{"cmd":"energie_raz"}` | remet l'estimateur à zéro (la batterie simulée garde sa charge) |
+
 ## Batterie
 
 - LiPo 1 cellule, connecteur 2 points au pas de 1,25 mm. **Polarité : BAT+ côté pastille ronde (repère CN2), GND de l'autre côté** — vérifier au multimètre, beaucoup de batteries du commerce sont câblées à l'inverse.
