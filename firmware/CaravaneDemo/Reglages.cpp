@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Reglages.cpp — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Reglages.cpp — firmware CaravaneDemo, version 0.15.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -44,6 +44,10 @@ void Reglages::charger() {
   _sda         = _nvs.getChar("bsda", -1);
   _scl         = _nvs.getChar("bscl", -1);
   _secteur     = _nvs.getChar("bsect", -1);
+  _ecoute      = (ModeEcoute)_nvs.getUChar("ecoute", (uint8_t)ModeEcoute::Auto);
+  _batSim      = _nvs.getBool("batsim", false);
+  _batMah      = _nvs.getUShort("batmah", CAPACITE_DEFAUT_MAH);
+  _batPct      = _nvs.getFloat("batpct", 100);
   if (!CARTE_LORA && loraActif()) _comm = wifiActif() ? ModeComm::Wifi : ModeComm::Aucun;
 }
 
@@ -189,4 +193,38 @@ bool Reglages::definirJournal(bool actif) {
   _journal = actif;
   _nvs.putBool("journal", actif);
   return true;
+}
+
+const char* Reglages::nomEcoute(ModeEcoute m) {
+  switch (m) {
+    case ModeEcoute::Continue: return "continue";
+    case ModeEcoute::Creneaux: return "creneaux";
+    default:                   return "auto";
+  }
+}
+
+bool Reglages::definirEcoute(const String& mode) {
+  ModeEcoute m;
+  if (mode == "auto") m = ModeEcoute::Auto;
+  else if (mode == "continue") m = ModeEcoute::Continue;
+  else if (mode == "creneaux") m = ModeEcoute::Creneaux;
+  else return false;
+  if (m == _ecoute) return false;
+  _ecoute = m;
+  _nvs.putUChar("ecoute", (uint8_t)m);
+  return true;
+}
+
+bool Reglages::definirBatSim(bool actif, uint16_t mah) {
+  if (mah) mah = constrain(mah, (uint16_t)50, (uint16_t)60000);
+  bool change = false;
+  if (actif != _batSim) { _batSim = actif; _nvs.putBool("batsim", actif); change = true; }
+  if (mah && mah != _batMah) { _batMah = mah; _nvs.putUShort("batmah", mah); change = true; }
+  return change;
+}
+
+void Reglages::noterBatPct(float pct) {
+  if (isnan(pct) || fabsf(pct - _batPct) < 0.1f) return;
+  _batPct = pct;
+  _nvs.putFloat("batpct", pct);
 }

@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Reglages.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-21
+// Reglages.h — firmware CaravaneDemo, version 0.15.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -29,6 +29,16 @@ public:
   bool definirSupabase(const String& url, const String& cle, const String& table);
   // Broches : -1 = défaut de la carte ; valeur absente = inchangée. Prises en compte au redémarrage.
   bool definirBroche(const char* nom, int valeur);
+
+  // Tour : écoute de la liaison locale ; batterie simulée (essais sur USB, voir Energie.h)
+  ModeEcoute ecoute() const      { return _ecoute; }
+  bool definirEcoute(const String& mode);            // "auto" | "continue" | "creneaux"
+  static const char* nomEcoute(ModeEcoute m);
+  bool batSim() const            { return _batSim; }
+  uint16_t batMah() const        { return _batMah; }
+  float batPct() const           { return _batPct; }  // charge simulée gardée en flash
+  bool definirBatSim(bool actif, uint16_t mah);
+  void noterBatPct(float pct);                       // appelée au plus tous les quarts d'heure
 
   // Numéro du prochain relevé (croissant, conservé en flash : jamais réutilisé)
   uint32_t prochainNumero();
@@ -72,4 +82,8 @@ private:
   ModeComm _comm = ModeComm::Aucun;
   String   _wifiSsid, _wifiMdp, _sbUrl, _sbCle, _sbTable, _loraJoin, _loraCle;
   int8_t   _sda = -1, _scl = -1, _secteur = -1;
+  ModeEcoute _ecoute = ModeEcoute::Auto;
+  bool _batSim = false;
+  uint16_t _batMah = CAPACITE_DEFAUT_MAH;
+  float _batPct = 100;
 };

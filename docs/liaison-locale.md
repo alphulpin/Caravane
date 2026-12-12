@@ -226,11 +226,46 @@ le nombre de capteurs relayés ; à évaluer quand le premier capteur simple exi
 5. À chaque relevé de la V3 : « relevé n°… acquitté par la tour » côté V3, « relevé n°… de xxxxxx »
    côté tour ; le bandeau affiche « 1 carte ».
 
+## Mise en œuvre des créneaux (firmware 0.15.0)
+
+- **Capteur (V3)** : chaque trame relevé porte en fin de corps la période de réveil de la carte
+  (`veille_s`, uint16). L'accusé de la tour 0.15 porte le décalage attribué (5 s, 15 s, 25 s… selon le
+  rang de la carte) ; la carte le garde en flash. Dès qu'elle a un créneau et l'heure :
+  - sur batterie, la veille profonde se termine 1 s avant le prochain créneau ;
+  - éveillée (secteur, Bluetooth), elle prend un relevé et l'envoie à la tour à chaque créneau ;
+  - les relevés hors créneau (période `releve_s`) ne partent plus vers la tour, seulement en LoRaWAN.
+  Bit 3 de l'octet d'état : « émise à son créneau ». Pas de compensation de dérive apprise : la carte
+  se recale sur l'heure de chaque accusé, l'erreur ne dépasse donc pas une période de dérive (≈ 1 %).
+- **Tour** : automate par carte (synchronisée → retard → recherche → absente ; batterie faible après
+  un dernier message), fenêtre ± (2 s + 1 % de la période) autour du créneau, plus 4 s de latence
+  (réveil et mesures du capteur), doublée à chaque créneau manqué. Les périodes annoncées sont
+  gardées en flash : après un redémarrage, la tour attend directement chaque carte à son créneau.
+- **Écoute** (réglage `ecoute`) : *auto* = continue sur alimentation externe, créneaux sur batterie ;
+  *continue* ; *créneaux*. Sans heure, écoute continue (pas de créneau possible). Tour éveillée
+  (Bluetooth) : écoute continue.
+- **Dernier message** (type 2) : envoyé une fois par le capteur sous 5 % de batterie (LiPo réelle ou
+  simulée) ; ensuite il n'émet plus vers la tour jusqu'à remonter au-dessus de 15 %. La tour l'affiche
+  (« batterie faible ») et ne programme plus d'écoute pour cette carte.
+- Compatibilité : une tour 0.14 ignore la période et n'attribue pas de créneau (décalage 0) ; un
+  capteur 0.14 n'annonce pas de période : la tour 0.15 le suit avec une période supposée de 15 min.
+
+### Essai sur USB (batterie simulée)
+
+1. Téléverser 0.15.0 sur la tour et sur la V3 ; la tour doit avoir l'heure (téléphone ou LoRaWAN).
+2. Laisser passer un relevé de la V3 : le journal de la V3 écrit « créneau attribué par la tour : 5 s ».
+3. Sur la tour, section Énergie : cocher « Simuler une batterie » (1000 mAh, 100 %), Enregistrer.
+   L'écoute passe en créneaux : le journal montre « Veille légère pour … s (créneau) » et la radio
+   n'est à l'écoute que quelques secondes autour du créneau de chaque carte.
+4. Comparer la consommation moyenne affichée avec et sans simulation (écoute continue ≈ +5 mA).
+5. Mettre la charge de départ à 15 % : économie (écran toutes les 5 min) ; à 3 % : radio coupée.
+6. Sur la V3, simuler une batterie à 3 % : elle envoie son dernier message, la tour affiche
+   « batterie faible » pour cette carte.
+
 ## Étapes de réalisation
 
 1. Trame locale et signature dans un module commun (`LiaisonLocale.h/.cpp`), clé réseau remise par l'appairage radio.
 2. V3 : émission de la trame relevé avant le LoRaWAN, fenêtre d'accusé, recalage de l'heure.
 3. Tour : réception en écoute continue (sur USB), accusé, journal `/distants.bin`, affichage simple.
-4. Créneaux et automate côté tour ; compensation de dérive côté capteur.
-5. Dernier message, réglages joints à l'accusé, page « état des cartes ».
+4. Créneaux et automate côté tour (0.15.0) ; compensation de dérive côté capteur (pas nécessaire pour l'instant).
+5. Dernier message (0.15.0), page « état des cartes » (0.14.0) ; réglages joints à l'accusé : à faire.
 6. Appairage radio (capteurs sans Bluetooth).

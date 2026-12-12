@@ -244,6 +244,40 @@ input[type=text]{font-family:var(--sans);font-weight:400}
     <p class="note" id="noteLoc" role="status"></p>
   </section>
 
+  <section aria-labelledby="tEnergie" id="secEnergie" hidden>
+    <h2 id="tEnergie">Énergie</h2>
+    <dl>
+      <div><dt>Consommation moyenne (1 h)</dt><dd id="enMoy">--</dd></div>
+      <div><dt>Consommé depuis</dt><dd id="enTotal">--</dd></div>
+      <div><dt>Autonomie estimée</dt><dd id="enAuto">--</dd></div>
+      <div><dt>Alimentation</dt><dd id="enNiveau">--</dd></div>
+      <div id="enRadioL" hidden><dt>Radio de la liaison locale</dt><dd id="enRadio">--</dd></div>
+    </dl>
+    <p class="note">Estimation d'après le temps passé dans chaque état (courants typiques de la carte) : utile pour comparer des réglages, pas comme mesure exacte.</p>
+    <div id="enEcouteZ" class="champ" style="grid-template-columns:1fr" hidden>
+      <label for="enEcoute">Écoute de la liaison locale (tour)</label>
+      <select id="enEcoute">
+        <option value="auto">Automatique : continue sur alimentation externe, créneaux sur batterie</option>
+        <option value="continue">Continue (~5 mA de plus)</option>
+        <option value="creneaux">Créneaux seulement</option>
+      </select>
+    </div>
+    <fieldset style="border:1px solid var(--trait);border-radius:8px;margin-top:12px;padding:8px 12px">
+      <legend>Batterie simulée (essais sur USB)</legend>
+      <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="simActif"> Simuler une batterie</label>
+      <div class="rang" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+        <div class="saisie"><input id="simMah" type="number" inputmode="numeric" min="50" max="60000" step="50" style="width:7em"><span>mAh</span></div>
+        <div class="saisie"><input id="simPct" type="number" inputmode="numeric" min="0" max="100" step="1" style="width:5em"><span>% au départ</span></div>
+      </div>
+      <small>La charge diminue de la consommation estimée ; la tension LiPo lue est remplacée. Sous 20 % la tour passe en économie (créneaux, écran toutes les 5 min), sous 5 % elle coupe sa radio ; une carte capteur envoie alors son dernier message à la tour.</small>
+    </fieldset>
+    <div class="rang" style="margin-top:12px">
+      <button id="btnEnergie" type="button" disabled>Enregistrer</button>
+      <button id="btnEnergieRaz" type="button" disabled>Remettre l'estimation à zéro</button>
+    </div>
+    <p class="note" id="noteEnergie" role="status"></p>
+  </section>
+
   <details class="admin" id="admin">
     <summary>Administration</summary>
     <dl>
@@ -376,7 +410,7 @@ function note(id, texte, ton){ const n = $(id); n.textContent = texte; n.dataset
 function majEtat(etat, texte){
   const e = $("etat"); e.dataset.etat = etat; e.textContent = texte;
   const actif = etat === "ok" || etat === "demo";
-  for (const id of ["btnLire","btnEcrire","btnHeure","btnDefaut","btnScan","btnAdmin","btnEnvoiNow","btnBroches","btnBrochesDefaut","btnRedem","btnEffNom","btnEffRel","btnEtal","btnEtalDefaut","journal","btnCapt","btnCaptAjout","btnCaptDetect","btnLocChercher","btnLocOublier"]) $(id).disabled = !actif;
+  for (const id of ["btnLire","btnEcrire","btnHeure","btnDefaut","btnScan","btnAdmin","btnEnvoiNow","btnBroches","btnBrochesDefaut","btnRedem","btnEffNom","btnEffRel","btnEtal","btnEtalDefaut","journal","btnCapt","btnCaptAjout","btnCaptDetect","btnLocChercher","btnLocOublier","btnEnergie","btnEnergieRaz"]) $(id).disabled = !actif;
   $("btnConn").textContent = etat === "ok" ? "Déconnecter" : "Connecter la carte";
   $("btnConn").disabled = etat === "attente" || etat === "demo";
   $("btnDemo").textContent = etat === "demo" ? "Quitter la démonstration" : "Démonstration sans carte";
@@ -431,6 +465,7 @@ function afficherEtatCarte(m){
   $("alim").textContent = m.secteur == null ? "--" : (m.secteur ? "Secteur 230 V" : "Batterie");
   afficherAdmin(m, remplir);
   afficherLocale(m);
+  afficherEnergie(m);
 }
 
 /* ---------- Liaison locale (tour : cartes appairées ; capteur : appairage) ---------- */
@@ -452,6 +487,7 @@ function afficherLocale(m){
   if (!tour) {                                       // carte capteur
     $("locIntro").textContent = loc.appairee
       ? "Carte appairée à la tour (réseau " + loc.reseau + "). Ses relevés partent aussi vers la tour, qui lui donne l'heure."
+        + (loc.creneau_s ? " Créneau attribué : " + loc.creneau_s + " s dans la période" + (loc.prochain_s != null ? ", prochain dans " + Math.round(loc.prochain_s / 60) + " min." : ".") : "")
       : "Carte non appairée : appui long (3 s) sur USER de la tour, puis appui sur le bouton de cette carte.";
     $("btnLocOublier").textContent = "Oublier l'appairage";
     $("btnLocOublier").hidden = !loc.appairee;
@@ -501,11 +537,56 @@ function afficherLocale(m){
     const v = c.valeurs || {};
     const mesures = Object.keys(v).filter(k => ECHELLE_LOC[k]).map(k => fr(v[k], ECHELLE_LOC[k][0]) + ECHELLE_LOC[k][1]).join(" · ");
     const info = $("locInfo" + i);
-    if (info) info.textContent = ageTexte(c.age_s) + (c.rssi != null ? " · " + c.rssi + " dBm" : "") + (mesures ? " · " + mesures : "");
+    const SUIVI = {synchro: "synchronisée", retard: "en retard", recherche: "recherchée", absente: "absente", batterie_faible: "batterie faible", inconnu: "pas encore suivie"};
+    let suivi = c.suivi ? SUIVI[c.suivi] || c.suivi : "";
+    if (c.creneau_s != null && c.periode_s) suivi += " · créneau " + c.creneau_s + " s / " + Math.round(c.periode_s / 60) + " min";
+    if (c.prochain_s != null) suivi += " · prochain dans " + (c.prochain_s > 90 ? Math.round(c.prochain_s / 60) + " min" : c.prochain_s + " s") + " (± " + c.marge_s + " s)";
+    if (c.dernier_mv) suivi += " · dernier message : " + fr(c.dernier_mv / 1000, 2) + " V";
+    if (info) info.textContent = ageTexte(c.age_s) + (c.rssi != null ? " · " + c.rssi + " dBm" : "") + (mesures ? " · " + mesures : "") + (suivi ? " — " + suivi : "");
   });
   const radio = document.querySelector(`input[name="locPress"][value="${choisie}"]`);
   if (radio) radio.checked = true;
 }
+
+function dureeTexte(h){
+  if (h == null) return "--";
+  if (h < 48) return fr(h, h < 10 ? 1 : 0) + " h";
+  if (h < 24 * 60) return fr(h / 24, h < 240 ? 1 : 0) + " jours";
+  return fr(h / 24 / 30.4, 1) + " mois";
+}
+function afficherEnergie(m){
+  const en = m.energie;
+  $("secEnergie").hidden = !en;
+  if (!en) return;
+  $("enMoy").textContent = en.moyenne_ma != null ? fr(en.moyenne_ma, en.moyenne_ma < 10 ? 2 : 1) + " mA" : "--";
+  $("enTotal").innerHTML = fr(en.total_mah, 1) + " mAh <small>en " + dureeTexte((en.depuis_s || 0) / 3600) + "</small>";
+  const sim = en.bat_sim || {};
+  $("enAuto").innerHTML = dureeTexte(en.autonomie_h) + " <small>" + (sim.actif ? "sur la charge simulée restante" : "pour une batterie pleine de " + en.mah + " mAh") + "</small>";
+  const niv = {externe: "alimentation externe (USB, 12 V)", batterie: "batterie", economie: "batterie : économie", critique: "batterie presque vide"}[en.niveau] || en.niveau;
+  $("enNiveau").innerHTML = niv + (sim.actif ? " <small>simulée : " + fr(sim.pct, 1) + " %, " + fr(sim.mv / 1000, 2) + " V</small>" : "");
+  const tour = m.carte === "TOUR";
+  $("enRadioL").hidden = !tour;
+  $("enEcouteZ").hidden = !tour;
+  if (tour) $("enRadio").textContent = en.radio_ecoute ? "à l'écoute" : "en sommeil (entre deux créneaux)";
+  const champs = ["enEcoute", "simActif", "simMah", "simPct"];
+  if (champs.some(id => $(id).dataset.modifie || document.activeElement === $(id))) return;
+  if (m.ecoute) $("enEcoute").value = m.ecoute;
+  $("simActif").checked = !!sim.actif;
+  $("simMah").value = en.mah;
+  $("simPct").value = sim.actif ? Math.round(sim.pct) : 100;
+}
+for (const id of ["enEcoute", "simActif", "simMah", "simPct"]) $(id).addEventListener("input", e => e.target.dataset.modifie = "1");
+$("btnEnergie").addEventListener("click", () => {
+  const mah = Math.round(+$("simMah").value), pct = +$("simPct").value;
+  if (!(mah >= 50 && mah <= 60000)) return note("noteEnergie", "Capacité : entre 50 et 60 000 mAh.", "err");
+  if (!(pct >= 0 && pct <= 100)) return note("noteEnergie", "Charge de départ : entre 0 et 100 %.", "err");
+  const ordre = {bat_sim: {actif: $("simActif").checked, mah}};
+  if ($("simPct").dataset.modifie || ($("simActif").checked && $("simActif").dataset.modifie)) ordre.bat_sim.pct = pct;
+  if (!$("enEcouteZ").hidden) ordre.ecoute = $("enEcoute").value;
+  note("noteEnergie", "Envoi…");
+  envoyer(ordre, "energie");
+});
+$("btnEnergieRaz").addEventListener("click", () => { note("noteEnergie", "Envoi…"); envoyer({cmd: "energie_raz"}, "energie"); });
 
 function afficherAdmin(m, remplir){
   if (m.carte == null) return;                     // ancien firmware sans administration
@@ -588,6 +669,7 @@ function recevoir(ligne){
   if (attente === "journal") note("noteAdmin", "Journal série " + ($("journal").checked ? "activé." : "désactivé."), "ok");
   if (attente === "effrel") note("noteAdmin", "Relevés effacés.", "ok");
   if (attente === "loc") note("noteLoc", "Enregistré.", "ok");
+  if (attente === "energie") { for (const id of ["enEcoute", "simActif", "simMah", "simPct"]) delete $(id).dataset.modifie; note("noteEnergie", "Enregistré.", "ok"); }
   if (attente === "capt") { captModifie = false; note("noteCapt", "Liste enregistrée. La carte relit ses capteurs.", "ok"); afficherCapteurs(m.capteurs_liste || []); }
   attente = "";
 }
