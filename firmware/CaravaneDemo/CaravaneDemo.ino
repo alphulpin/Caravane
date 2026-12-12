@@ -698,10 +698,16 @@ void remplirVueTour(VueTour& v) {
   v.origineHeure = o;
   v.temp = capteurs.principale(G_TEMP);
   v.hum  = capteurs.principale(G_HUM);
-  if (!v.heureValide) return;                        // sans heure, pas de place dans les 24 h
   static Releve tampon[160];                         // 160 relevés : 24 h même à 10 min d'intervalle
   size_t n = releves.recents(tampon, 160);
   uint32_t maintenant = (uint32_t)Horloge::epoch();
+  if (!v.heureValide) {
+    // Heure perdue (coupure d'alimentation) : l'historique en flash reste affiché, calé sur le
+    // dernier relevé daté, en attendant l'heure (réseau LoRa ou téléphone)
+    maintenant = 0;
+    for (size_t i = 0; i < n; i++) maintenant = max(maintenant, tampon[i].horodatage);
+    if (!maintenant) return;
+  }
   for (size_t i = 0; i < n; i++) {
     const Releve& r = tampon[i];
     if (!r.horodatage || r.horodatage > maintenant || maintenant - r.horodatage >= 24UL * 3600) continue;
