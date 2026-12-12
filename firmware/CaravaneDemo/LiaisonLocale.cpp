@@ -297,6 +297,7 @@ bool LiaisonLocale::demanderAppairage() {
   int16_t e = radio->transmit(t, n);
   if (e != RADIOLIB_ERR_NONE) { journalf("Liaison locale : émission impossible (code %d)\n", e); return false; }
   journalln("Liaison locale : demande d'appairage envoyée");
+  // (la réponse n'arrive que si la tour cherche des cartes et que la carte a été acceptée par USER)
   uint8_t a[96];
   e = radio->receive(a, sizeof a, FENETRE_ACCUSE_MS);
   size_t na = e == RADIOLIB_ERR_NONE ? radio->getPacketLength(false) : 0;
@@ -328,13 +329,17 @@ bool LiaisonLocale::demanderAppairage() {
 
 void LiaisonLocale::ecouter() {
   if (!CARTE_TOUR) return;
+  bool avant = _ecoute;
   _ecoute = false;
   if (!configurerRadio(PUISSANCE)) return;
   SX1262* radio = Lora::radioPrete();
   radio->setPacketReceivedAction(surReception);    // le LoRaWAN remplace cette action : on la remet
   recu = false;
-  if (radio->startReceive() == RADIOLIB_ERR_NONE) _ecoute = true;
-  else journalln("Liaison locale : réception impossible");
+  int16_t e = radio->startReceive();
+  if (e == RADIOLIB_ERR_NONE) {
+    if (!avant) journalln("Liaison locale : écoute sur 869,525 MHz");
+    _ecoute = true;
+  } else journalf("Liaison locale : réception impossible (code %d)\n", e);
 }
 
 // En veille légère, le réveil par DIO1 passe la broche en interruption « sur niveau » : une
@@ -414,6 +419,8 @@ bool LiaisonLocale::traiter() {
   int16_t rssi = (int16_t)radio->getRSSI();
   float snr = radio->getSNR();
   bool traitee = false;
+  journalf("Liaison locale : trame reçue (%u octets, type %u, code %d, %d dBm)\n",
+           (unsigned)n, n ? (unsigned)(t[0] & 0x0F) : 0, e, rssi);   // diagnostic
   if (e == RADIOLIB_ERR_NONE && n >= EN_TETE && (t[0] >> 4) == VERSION) {
     uint8_t type = t[0] & 0x0F;
     if (type == T_RELEVE) { repondreReleve(t, n, rssi, snr); traitee = true; }
