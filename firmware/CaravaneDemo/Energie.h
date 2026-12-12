@@ -16,6 +16,9 @@
 #include <Arduino.h>
 #include "Config.h"
 
+// Niveau de la batterie (dans un en-tête : les prototypes générés par l'IDE Arduino doivent le voir)
+enum class Niveau : uint8_t { Externe, Normal, Economie, Critique };
+
 namespace Energie {
   void demarrer();                        // au démarrage (après une veille profonde : déjà comptée)
   void courant(float mA);                 // courant de fond à partir de maintenant

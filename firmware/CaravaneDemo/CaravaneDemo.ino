@@ -108,7 +108,6 @@ RTC_DATA_ATTR uint32_t dureeVeillePrevue = 0;     // durée de la veille en cour
 
 // ---------- Énergie (Energie.h) ----------
 // Niveau de la batterie : LiPo réelle, ou simulée ; « externe » = ni l'une ni l'autre (USB, 12 V)
-enum class Niveau : uint8_t { Externe, Normal, Economie, Critique };
 Niveau niveauEnergie() {
   if (!Energie::simulee() && !lipoReelle) return Niveau::Externe;
   uint8_t pct = Energie::pourcent(vbatMv);
