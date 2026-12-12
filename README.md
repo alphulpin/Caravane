@@ -10,6 +10,7 @@ Domotique de caravane sur carte Heltec (ESP32) : surveillance de l'alimentation 
 | `index.html` | Client web du téléphone (Web Bluetooth, Chrome Android), avec page Administration. Publié par GitHub Pages. |
 | `firmware/CaravaneDemo/` | Croquis Arduino de la carte, commun aux Heltec V2, V3 et à la tour e-paper (ouvrir `CaravaneDemo.ino`). |
 | `firmware/TourBeta/` | Ancienne bêta autonome de la tour (remplacée par le profil `TOUR` de CaravaneDemo). |
+| `docs/liaison-locale.md` | Liaison locale capteurs ↔ tour (projet de spécification) : trames, accusé avec heure, créneaux, suivi des cartes. |
 | `docs/tour.md` | Tour de contrôle (profil `TOUR` de CaravaneDemo) : brochage, compilation, mise en service, fonctionnement, batterie. |
 | `grafana/caravane-releves.json` | Tableau de bord Grafana, chargé automatiquement par le Grafana du VPS (voir `docs/grafana.md`). |
 | `docs/protocole-ble.md` | Protocole Bluetooth carte ↔ téléphone (champs JSON). |
