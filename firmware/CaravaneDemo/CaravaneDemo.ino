@@ -909,6 +909,9 @@ void veilleTour() {
     uint32_t avant = millis();
     esp_light_sleep_start();
     esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    // Qui a réveillé ? Lu tout de suite : un appui bref est déjà relâché quelques ms plus tard
+    bool trameRecue = ecoute && digitalRead(BROCHE_DIO1) == HIGH;
+    bool bootPresse = digitalRead(BROCHE_BOUTON) == LOW;
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     gpio_wakeup_disable((gpio_num_t)BROCHE_BOUTON);
     gpio_wakeup_disable((gpio_num_t)BROCHE_BOUTON2);
@@ -919,8 +922,9 @@ void veilleTour() {
       locale.reprendre();
     }
     uint32_t ecouleS = (millis() - avant + 500) / 1000;   // millis() continue pendant la veille légère
-    bool bouton = digitalRead(BROCHE_BOUTON) == LOW || digitalRead(BROCHE_BOUTON2) == LOW;
-    if (ecoute && cause == ESP_SLEEP_WAKEUP_GPIO && !bouton) {   // trame de la liaison locale
+    // Réveil par GPIO sans trame ni BOOT : c'est USER (même relâché depuis)
+    bool userPresse = cause == ESP_SLEEP_WAKEUP_GPIO && !trameRecue && !bootPresse;
+    if (trameRecue && !bootPresse && digitalRead(BROCHE_BOUTON2) != LOW) {   // trame de la liaison locale
       secondesSansReleve += ecouleS;
       secondesSansLora += ecouleS;
       locale.traiter();
@@ -942,7 +946,7 @@ void veilleTour() {
       continue;
     }
     journalln("Réveil par bouton : Bluetooth");      // USER ou BOOT
-    if (digitalRead(BROCHE_BOUTON2) == LOW) actionUserTour();
+    if (userPresse || digitalRead(BROCHE_BOUTON2) == LOW) actionUserTour();
     secondesSansReleve += ecouleS;
     secondesSansLora += ecouleS;
     derniereActiviteMs = millis();
