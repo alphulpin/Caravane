@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Releves.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Releves.h — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -52,6 +52,8 @@ public:
   // Les plus anciens relevés non publiés (max au plus) ; index[] sert à les marquer ensuite.
   size_t nonPublies(Releve* sortie, uint16_t* index, size_t max);
   bool dernier(Releve& r, uint16_t& index);
+  // Les max relevés les plus récents, du plus ancien au plus récent (historique de l'écran de la tour)
+  size_t recents(Releve* sortie, size_t max);
   void marquerPublies(const uint16_t* index, size_t n);
   void effacer();
 

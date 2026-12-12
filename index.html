@@ -233,6 +233,17 @@ input[type=text]{font-family:var(--sans);font-weight:400}
     </div>
   </section>
 
+  <section aria-labelledby="tLoc" id="secLocale" hidden>
+    <h2 id="tLoc">Liaison locale</h2>
+    <p class="note" style="margin-top:0" id="locIntro">Liaison radio directe entre les cartes et la tour (869,5 MHz), sans TTN.</p>
+    <div id="locListe"></div>
+    <div class="rang" style="margin-top:12px">
+      <button id="btnLocChercher" type="button" disabled>Chercher une carte (2 min)</button>
+      <button id="btnLocOublier" type="button" disabled>Oublier les cartes</button>
+    </div>
+    <p class="note" id="noteLoc" role="status"></p>
+  </section>
+
   <details class="admin" id="admin">
     <summary>Administration</summary>
     <dl>
@@ -365,7 +376,7 @@ function note(id, texte, ton){ const n = $(id); n.textContent = texte; n.dataset
 function majEtat(etat, texte){
   const e = $("etat"); e.dataset.etat = etat; e.textContent = texte;
   const actif = etat === "ok" || etat === "demo";
-  for (const id of ["btnLire","btnEcrire","btnHeure","btnDefaut","btnScan","btnAdmin","btnEnvoiNow","btnBroches","btnBrochesDefaut","btnRedem","btnEffNom","btnEffRel","btnEtal","btnEtalDefaut","journal","btnCapt","btnCaptAjout","btnCaptDetect"]) $(id).disabled = !actif;
+  for (const id of ["btnLire","btnEcrire","btnHeure","btnDefaut","btnScan","btnAdmin","btnEnvoiNow","btnBroches","btnBrochesDefaut","btnRedem","btnEffNom","btnEffRel","btnEtal","btnEtalDefaut","journal","btnCapt","btnCaptAjout","btnCaptDetect","btnLocChercher","btnLocOublier"]) $(id).disabled = !actif;
   $("btnConn").textContent = etat === "ok" ? "Déconnecter" : "Connecter la carte";
   $("btnConn").disabled = etat === "attente" || etat === "demo";
   $("btnDemo").textContent = etat === "demo" ? "Quitter la démonstration" : "Démonstration sans carte";
@@ -419,11 +430,86 @@ function afficherEtatCarte(m){
   $("tvoc").innerHTML  = unite(m.tvoc_ppb, 0, "ppb");
   $("alim").textContent = m.secteur == null ? "--" : (m.secteur ? "Secteur 230 V" : "Batterie");
   afficherAdmin(m, remplir);
+  afficherLocale(m);
+}
+
+/* ---------- Liaison locale (tour : cartes appairées ; capteur : appairage) ---------- */
+let locCles = "";
+const ECHELLE_LOC = {temp_c: [1, " °C"], hum_pct: [0, " %"], press_hpa: [0, " hPa"], vbat_mv: [0, " mV"], bat12_mv: [0, " mV"]};
+function ageTexte(s){
+  if (s == null) return "jamais reçue";
+  if (s < 90) return "à l'instant";
+  if (s < 3600) return "il y a " + Math.round(s / 60) + " min";
+  if (s < 172800) return "il y a " + Math.round(s / 3600) + " h";
+  return "il y a " + Math.floor(s / 86400) + " j";
+}
+function afficherLocale(m){
+  const loc = m.locale;
+  $("secLocale").hidden = !loc;
+  if (!loc) return;
+  const tour = Array.isArray(loc.cartes);
+  $("btnLocChercher").hidden = !tour;
+  if (!tour) {                                       // carte capteur
+    $("locIntro").textContent = loc.appairee
+      ? "Carte appairée à la tour (réseau " + loc.reseau + "). Ses relevés partent aussi vers la tour, qui lui donne l'heure."
+      : "Carte non appairée : appui long (3 s) sur USER de la tour, puis appui sur le bouton de cette carte.";
+    $("btnLocOublier").textContent = "Oublier l'appairage";
+    $("btnLocOublier").hidden = !loc.appairee;
+    $("locListe").innerHTML = "";
+    locCles = "";
+    return;
+  }
+  $("locIntro").textContent = "Cartes appairées (réseau " + (loc.reseau || "?") + "). Le nom s'affiche sur l'écran de la tour ; "
+    + "la carte « pression » fournit la courbe de la page d'accueil (sinon : humidité de la tour).";
+  $("btnLocOublier").textContent = "Oublier les cartes";
+  $("btnLocOublier").hidden = !loc.cartes.length;
+  const cles = loc.cartes.map(c => c.carte).join(",");
+  const z = $("locListe");
+  if (cles !== locCles) {                            // liste changée : on reconstruit
+    locCles = cles;
+    if (!loc.cartes.length) { z.innerHTML = '<p class="note">Aucune carte appairée.</p>'; return; }
+    z.innerHTML = '<label class="rang" style="gap:6px;align-items:center"><input type="radio" name="locPress" value=""> Pression : choix automatique</label>'
+      + loc.cartes.map((c, i) => `
+      <div style="border-top:1px solid var(--trait);padding:8px 0">
+        <div class="rang" style="gap:8px;align-items:center;flex-wrap:wrap">
+          <label for="locNom${i}" style="font-weight:600">${c.carte}</label>
+          <input id="locNom${i}" maxlength="12" placeholder="nom (12 car.)" style="flex:1;min-width:8em">
+          <button type="button" data-loc-nom="${i}">Nommer</button>
+          <label style="display:flex;gap:4px;align-items:center"><input type="radio" name="locPress" value="${c.carte}"> pression</label>
+        </div>
+        <p class="note" id="locInfo${i}" style="margin:4px 0 0"></p>
+      </div>`).join("");
+    z.querySelectorAll("[data-loc-nom]").forEach(b => b.addEventListener("click", () => {
+      const i = +b.dataset.locNom, c = loc.cartes[i];
+      const nom = $("locNom" + i).value.trim();
+      if (new TextEncoder().encode(nom).length > 12) return note("noteLoc", "Nom trop long (12 caractères au plus).", "err");
+      delete $("locNom" + i).dataset.modifie;
+      note("noteLoc", "Envoi…");
+      envoyer({cmd: "locale_nom", carte: c.carte, nom}, "loc");
+    }));
+    z.querySelectorAll('input[name="locPress"]').forEach(r => r.addEventListener("change", () => {
+      note("noteLoc", "Envoi…");
+      envoyer({cmd: "locale_pression", carte: r.value}, "loc");
+    }));
+    loc.cartes.forEach((c, i) => $("locNom" + i).addEventListener("input", e => e.target.dataset.modifie = "1"));
+  }
+  let choisie = "";
+  loc.cartes.forEach((c, i) => {
+    const champ = $("locNom" + i);
+    if (champ && !champ.dataset.modifie && document.activeElement !== champ) champ.value = c.nom || "";
+    if (c.pression) choisie = c.carte;
+    const v = c.valeurs || {};
+    const mesures = Object.keys(v).filter(k => ECHELLE_LOC[k]).map(k => fr(v[k], ECHELLE_LOC[k][0]) + ECHELLE_LOC[k][1]).join(" · ");
+    const info = $("locInfo" + i);
+    if (info) info.textContent = ageTexte(c.age_s) + (c.rssi != null ? " · " + c.rssi + " dBm" : "") + (mesures ? " · " + mesures : "");
+  });
+  const radio = document.querySelector(`input[name="locPress"][value="${choisie}"]`);
+  if (radio) radio.checked = true;
 }
 
 function afficherAdmin(m, remplir){
   if (m.carte == null) return;                     // ancien firmware sans administration
-  $("aCarte").textContent = "Heltec " + m.carte;
+  $("aCarte").textContent = m.carte === "TOUR" ? "Tour (NM-EPD-420)" : "Heltec " + m.carte;
   $("aId").textContent = m.id_carte || "--";
   $("aEui").textContent = m.dev_eui || "sans LoRa";
   if (m.releves) $("aRel").innerHTML = m.releves.nombre + " <small>dont " + m.releves.a_publier + " à publier, sur " + m.releves.capacite + "</small>";
@@ -501,6 +587,7 @@ function recevoir(ligne){
   if (attente === "envoi") note("noteAdmin", "Relevé enregistré ; publié dans la foulée si le Wi-Fi est actif.", "ok");
   if (attente === "journal") note("noteAdmin", "Journal série " + ($("journal").checked ? "activé." : "désactivé."), "ok");
   if (attente === "effrel") note("noteAdmin", "Relevés effacés.", "ok");
+  if (attente === "loc") note("noteLoc", "Enregistré.", "ok");
   if (attente === "capt") { captModifie = false; note("noteCapt", "Liste enregistrée. La carte relit ses capteurs.", "ok"); afficherCapteurs(m.capteurs_liste || []); }
   attente = "";
 }
@@ -712,6 +799,7 @@ const TYPES = {
   bmp280:  {nom: "BMP280",            gr: ["temp_c","press_hpa"],           adr: [0x76, 0x77]},
   si7021:  {nom: "Si7021 / HTU21D",   gr: ["temp_c","hum_pct"],             adr: [0x40]},
   hdc1080: {nom: "HDC1080",           gr: ["temp_c","hum_pct"],             adr: [0x40]},
+  aht20:   {nom: "AHT20 / AHT10",     gr: ["temp_c","hum_pct"],             adr: [0x38]},
   ccs811:  {nom: "CCS811 (qualité d'air)", gr: ["eco2_ppm","tvoc_ppb"],     adr: [0x5A, 0x5B]},
   pont:    {nom: "Pont diviseur (entrée analogique)", gr: ["bat12_mv"],     broche: true},
 };
@@ -885,6 +973,11 @@ $("btnAdmin").addEventListener("click", () => {
 $("journal").addEventListener("change", () => {
   note("noteAdmin", "Envoi…");
   envoyer({journal: $("journal").checked}, "journal");
+});
+$("btnLocChercher").addEventListener("click", () => { note("noteLoc", "La tour cherche pendant 2 min : appuyez sur le bouton de la carte à ajouter, puis acceptez sur la tour (appui court sur USER)."); envoyer({cmd: "locale_chercher"}, "locch"); });
+$("btnLocOublier").addEventListener("click", () => {
+  if (!confirm("Oublier l'appairage ? Il faudra refaire l'appairage par bouton.")) return;
+  envoyer({cmd: "locale_oublier"}, "loc");
 });
 $("btnEnvoiNow").addEventListener("click", () => { note("noteAdmin", "Relevé en cours…"); envoyer({cmd: "releve"}, "envoi"); });
 $("btnEffNom").addEventListener("click", () => { $("nom").value = ""; delete $("nom").dataset.modifie; note("noteCfg", "Envoi…"); envoyer({cmd: "effacer_nom"}, "cfg"); });

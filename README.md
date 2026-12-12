@@ -8,7 +8,10 @@ Domotique de caravane sur carte Heltec (ESP32) : surveillance de l'alimentation 
 | Chemin | Rôle |
 |---|---|
 | `index.html` | Client web du téléphone (Web Bluetooth, Chrome Android), avec page Administration. Publié par GitHub Pages. |
-| `firmware/CaravaneDemo/` | Croquis Arduino de la carte, commun aux Heltec V2 et V3 (ouvrir `CaravaneDemo.ino`). |
+| `firmware/CaravaneDemo/` | Croquis Arduino de la carte, commun aux Heltec V2, V3 et à la tour e-paper (ouvrir `CaravaneDemo.ino`). |
+| `firmware/TourBeta/` | Ancienne bêta autonome de la tour (remplacée par le profil `TOUR` de CaravaneDemo). |
+| `docs/liaison-locale.md` | Liaison locale capteurs ↔ tour (projet de spécification) : trames, accusé avec heure, créneaux, suivi des cartes. |
+| `docs/tour.md` | Tour de contrôle (profil `TOUR` de CaravaneDemo) : brochage, compilation, mise en service, fonctionnement, batterie. |
 | `grafana/caravane-releves.json` | Tableau de bord Grafana, chargé automatiquement par le Grafana du VPS (voir `docs/grafana.md`). |
 | `docs/protocole-ble.md` | Protocole Bluetooth carte ↔ téléphone (champs JSON). |
 | `docs/cablage.md` | Brochage des capteurs et du contact secteur, pour V2 et V3. |
@@ -24,7 +27,7 @@ Les anciens scripts Supabase (dossier `supabase/`) ont été retirés : ils rest
 ## Firmware
 
 - IDE Arduino 2.x, paquet de cartes **esp32 d'Espressif 3.x**.
-- Bibliothèques : **U8g2** (olikraus), **ArduinoJson** (Benoit Blanchon, v7) et **RadioLib** (Jan Gromeš, **7.8.1**, pour le LoRa de la V3).
+- Bibliothèques : **U8g2** (olikraus), **ArduinoJson** (Benoit Blanchon, v7) et **RadioLib** (Jan Gromeš, **7.8.1**, pour le LoRa de la V3 et de la tour). Tour seulement : **GxEPD2** (Jean-Marc Zingg) et **U8g2_for_Adafruit_GFX** (olikraus) ; réglages de carte dans `docs/tour.md`.
 - Carte à choisir dans l'IDE :
 
 | Carte | Menu Tools > Board | Partition Scheme |
@@ -32,7 +35,7 @@ Les anciens scripts Supabase (dossier `supabase/`) ont été retirés : ils rest
 | Heltec WiFi LoRa 32 V3 | Heltec WiFi LoRa 32(V3) | par défaut |
 | Heltec WiFi Kit 32 V2 / WiFi LoRa 32 V2 | Heltec WiFi Kit 32 | **Huge APP (3MB No OTA/1MB SPIFFS)** — obligatoire : le programme dépasse 1,2 Mo |
 
-Le modèle est reconnu à la compilation (ESP32-S3 → V3, ESP32 → V2) ; un même binaire ne peut pas servir aux deux puces.
+Le modèle est reconnu à la compilation (« ESP32S3 Dev Module » → tour, autre ESP32-S3 → V3, ESP32 → V2) ; un même binaire ne peut pas servir aux deux puces.
 
 ### Identification
 - **Nom** : choisi depuis le téléphone, gardé en flash, affiché en première ligne de l'écran (« Hello world » tant qu'il n'est pas défini) et publié dans la base.

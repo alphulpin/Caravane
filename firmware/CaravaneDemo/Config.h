@@ -1,53 +1,101 @@
 // ==== Caravane =======================================================================
-// Config.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Config.h — firmware CaravaneDemo, version 0.14.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
 // Config.h — brochage par carte, valeurs par défaut et protocole Bluetooth.
 // Tout ce qui doit être aligné avec le client web du téléphone est regroupé ici.
 //
-// La carte est reconnue à la compilation, d'après la puce choisie dans l'IDE :
-//   - ESP32-S3 -> Heltec WiFi LoRa 32 V3  (carte « Heltec WiFi LoRa 32(V3) »)
-//   - ESP32    -> Heltec WiFi Kit 32 V2 / WiFi LoRa 32 V2 (carte « Heltec WiFi Kit 32 »,
-//                 schéma de partition « Huge APP (3MB No OTA/1MB SPIFFS) »)
-// Un même binaire ne peut pas tourner sur les deux puces : on recompile pour chaque carte.
+// La carte est reconnue à la compilation, d'après la carte choisie dans l'IDE :
+//   - « Heltec WiFi LoRa 32(V3) » (ESP32-S3)   -> Heltec V3
+//   - « ESP32S3 Dev Module » (ESP32-S3)         -> tour de contrôle RockBase NM-EPD-420-BW
+//                                                  (écran e-paper 4,2", AHT20, LoRa HT-RA62)
+//   - « Heltec WiFi Kit 32 » (ESP32)            -> Heltec V2 (schéma de partition
+//                                                  « Huge APP (3MB No OTA/1MB SPIFFS) »)
+// Un même binaire ne peut pas servir à deux cartes : on recompile pour chacune.
 // Les broches des capteurs et du contact secteur restent réglables depuis le téléphone.
 #pragma once
 #include <Arduino.h>
 
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 && defined(ARDUINO_ESP32S3_DEV)
+// ---------- Tour de contrôle RockBase NM-EPD-420-BW (ESP32-S3R8) ----------
+// Carte « ESP32S3 Dev Module », Flash Size 16MB, PSRAM « OPI PSRAM », USB CDC On Boot « Enabled »,
+// Partition Scheme « 8M with spiffs (3MB APP/1.5MB SPIFFS) » (le journal des relevés est en SPIFFS).
+#define CARTE_TOUR 1
+#define CARTE_NOM "TOUR"
+#define CARTE_NOM_BLE "Tour caravane"
+constexpr bool    CARTE_LORA      = true;
+constexpr uint8_t BROCHE_OLED_SDA = 255;     // pas d'OLED : écran e-paper sur SPI (voir plus bas)
+constexpr uint8_t BROCHE_OLED_SCL = 255;
+constexpr uint8_t BROCHE_OLED_RST = 255;
+constexpr uint8_t BROCHE_VEXT     = 40;      // alimentation du capteur AHT20
+constexpr uint8_t VEXT_ACTIF      = HIGH;
+constexpr int8_t  BROCHE_LED      = -1;      // pas de LED
+constexpr int8_t  BROCHE_VBAT     = 3;       // mesure LiPo, pont 2:1
+constexpr int8_t  BROCHE_VBAT_CTRL = 43;     // mise en service du pont
+constexpr int8_t  VBAT_CTRL_ACTIF = HIGH;
+constexpr float   VBAT_RAPPORT    = 2.0f;
+constexpr uint8_t DEFAUT_CAPTEURS_SDA = 39;  // AHT20 intégré (0x38), bus partagé avec le codec audio
+constexpr uint8_t DEFAUT_CAPTEURS_SCL = 38;
+constexpr uint8_t DEFAUT_SECTEUR      = 48;  // pas de contact secteur câblé : entrée libre, lue « batterie »
+// Radio LoRa (module HT-RA62, SX1262) : bus HSPI, alimentation commandée
+constexpr int8_t  BROCHE_LORA_EN  = 47;      // HIGH = radio alimentée
+// Écran e-paper GYE042A87 (400x300, SSD1683) : bus FSPI
+constexpr uint8_t EPD_SCK = 2, EPD_MOSI = 1, EPD_CS = 46, EPD_DC = 4, EPD_RST = 5, EPD_BUSY = 6;
+// Périphériques à couper pendant la veille (audio, ampli)
+constexpr uint8_t BROCHE_CODEC_EN = 44, BROCHE_AMPLI_EN = 41;
+constexpr uint32_t AFFICHAGE_TOUR_S = 60;    // l'écran se met à jour chaque minute (heure)
+#elif CONFIG_IDF_TARGET_ESP32S3
 // ---------- Heltec WiFi LoRa 32 V3 (ESP32-S3) ----------
+#define CARTE_TOUR 0
 #define CARTE_NOM "V3"
+#define CARTE_NOM_BLE "Heltec V3"
 constexpr bool    CARTE_LORA      = true;
 constexpr uint8_t BROCHE_OLED_SDA = 17;
 constexpr uint8_t BROCHE_OLED_SCL = 18;
 constexpr uint8_t BROCHE_OLED_RST = 21;
 constexpr uint8_t BROCHE_VEXT     = 36;  // LOW = Ve alimenté (écran, capteurs)
-constexpr uint8_t BROCHE_LED      = 35;  // LED blanche
+constexpr uint8_t VEXT_ACTIF      = LOW;
+constexpr int8_t  BROCHE_LED      = 35;  // LED blanche
 constexpr int8_t  BROCHE_VBAT     = 1;   // mesure LiPo (pont 390k/100k)
 constexpr int8_t  BROCHE_VBAT_CTRL = 37; // mise en service du pont
+constexpr int8_t  VBAT_CTRL_ACTIF = -1;  // selon la révision : détecté au démarrage (voir Batterie.h)
+constexpr float   VBAT_RAPPORT    = 4.9f;
 // Défauts réglables : CJMCU-8128 sur un second bus, contact secteur
 constexpr uint8_t DEFAUT_CAPTEURS_SDA = 41;   // J3 broche 15
 constexpr uint8_t DEFAUT_CAPTEURS_SCL = 42;   // J3 broche 16
 constexpr uint8_t DEFAUT_SECTEUR      = 7;    // J2 broche 12
+constexpr int8_t  BROCHE_LORA_EN  = -1;       // radio toujours alimentée
 #else
 // ---------- Heltec WiFi Kit 32 V2 / WiFi LoRa 32 V2 (ESP32) ----------
+#define CARTE_TOUR 0
 #define CARTE_NOM "V2"
+#define CARTE_NOM_BLE "Heltec V2"
 constexpr bool    CARTE_LORA      = false;   // LoRa non géré sur cette carte
 constexpr uint8_t BROCHE_OLED_SDA = 4;
 constexpr uint8_t BROCHE_OLED_SCL = 15;
 constexpr uint8_t BROCHE_OLED_RST = 16;
 constexpr uint8_t BROCHE_VEXT     = 21;  // LOW = Vext alimenté
-constexpr uint8_t BROCHE_LED      = 25;  // LED blanche
+constexpr uint8_t VEXT_ACTIF      = LOW;
+constexpr int8_t  BROCHE_LED      = 25;  // LED blanche
 constexpr int8_t  BROCHE_VBAT     = -1;  // mesure LiPo non gérée sur V2
 constexpr int8_t  BROCHE_VBAT_CTRL = -1;
+constexpr int8_t  VBAT_CTRL_ACTIF = -1;
+constexpr float   VBAT_RAPPORT    = 1.0f;
 // Défauts réglables : sur la carte de prototypage V2, la CJMCU partage le bus de l'écran
 constexpr uint8_t DEFAUT_CAPTEURS_SDA = 4;
 constexpr uint8_t DEFAUT_CAPTEURS_SCL = 15;
 constexpr uint8_t DEFAUT_SECTEUR      = 32;   // broche RTC : peut réveiller la carte
+constexpr int8_t  BROCHE_LORA_EN  = -1;
 #endif
 
-constexpr uint8_t BROCHE_BOUTON = 0;     // bouton USER/PRG, actif à l'état bas (les deux cartes)
+constexpr uint8_t BROCHE_BOUTON = 0;     // bouton USER/PRG (BOOT sur la tour), actif à l'état bas
+// Second bouton (tour : USER, GPIO 45, hors domaine RTC : il réveille la veille légère seulement)
+#if CARTE_TOUR
+constexpr int8_t BROCHE_BOUTON2 = 45;
+#else
+constexpr int8_t BROCHE_BOUTON2 = -1;
+#endif
 
 // Câblage CJMCU-8128 : VCC -> Ve/Vext (ou 3V3), GND -> GND, SDA/SCL -> broches ci-dessus,
 // WAK -> GND (pont conservé), INT/RST/ADD non branchés.
@@ -57,7 +105,7 @@ constexpr uint8_t BROCHE_BOUTON = 0;     // bouton USER/PRG, actif à l'état ba
 #define NOM_DEFAUT "Hello world"          // affiché tant que la carte n'a pas de nom
 #define SB_TABLE_DEFAUT "caravane_releves"
 #define SB_TABLE_CONFIG "caravane_config"   // configuration publiée au démarrage, à chaque changement et chaque jour
-#define FIRMWARE_VERSION "0.11.1"
+#define FIRMWARE_VERSION "0.14.0"
 constexpr uint32_t CONFIG_PERIODE_S = 24UL * 3600;  // battement de cœur de la configuration
 constexpr uint32_t INACTIVITE_DEFAUT_S = 5 * 60;   // avant mise en veille profonde
 constexpr uint32_t VEILLE_DEFAUT_S     = 15 * 60;  // durée de la veille profonde
@@ -77,7 +125,7 @@ enum class ModeComm : uint8_t { Aucun = 0, Wifi = 1, Lora = 2, WifiLora = 3 };
 
 // ---------- Protocole Bluetooth (BLE, compatible Web Bluetooth) ----------
 // Service "Nordic UART" : le téléphone écrit sur RX, la carte notifie sur TX.
-// Nom annoncé en Bluetooth : le nom de la carte s'il est défini, sinon « Heltec V2 » ou « Heltec V3 ».
+// Nom annoncé en Bluetooth : le nom de la carte s'il est défini, sinon CARTE_NOM_BLE.
 // (Le client web trouve la carte par son service, quel que soit son nom.)
 #define BLE_UUID_SERVICE "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
 #define BLE_UUID_RX      "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"  // téléphone -> carte (write)
@@ -107,7 +155,7 @@ enum class ModeComm : uint8_t { Aucun = 0, Wifi = 1, Lora = 2, WifiLora = 3 };
 #define CLE_BROCHES    "broches"       // {"sda":41,"scl":42,"secteur":7} ; -1 = défaut de la carte
 #define CLE_CMD        "cmd"           // "scan_wifi" | "releve" | "effacer_nom" | "effacer_releves" | "redemarrer"
 // Réponses seulement
-#define CLE_CARTE      "carte"         // "V2" ou "V3"
+#define CLE_CARTE      "carte"         // "V2", "V3" ou "TOUR"
 #define CLE_ID         "id_carte"      // n° de série : adresse MAC d'usine, 12 chiffres hexadécimaux
 #define CLE_DEVEUI     "dev_eui"       // identifiant LoRaWAN (V3), tiré de l'adresse MAC
 #define CLE_VBAT       "vbat_mv"       // tension LiPo de la carte, en mV (V3 seulement)

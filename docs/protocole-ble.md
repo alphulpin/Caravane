@@ -4,7 +4,7 @@ Référence commune au firmware (`firmware/CaravaneDemo/Config.h`) et au client 
 
 ## Liaison
 - BLE (compatible Web Bluetooth : Chrome Android, page servie en https).
-- Nom annoncé : le nom de la carte s'il est défini, sinon `Heltec V2` ou `Heltec V3` (un changement de nom est annoncé à la connexion suivante). Le client web trouve la carte par son service, quel que soit son nom.
+- Nom annoncé : le nom de la carte s'il est défini, sinon `Heltec V2`, `Heltec V3` ou `Tour caravane` (un changement de nom est annoncé à la connexion suivante). Le client web trouve la carte par son service, quel que soit son nom.
 - Service Nordic UART : `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`
   - RX, téléphone → carte (write) : `6E400002-B5A3-F393-E0A9-E50E24DCCA9E`
   - TX, carte → téléphone (notify) : `6E400003-B5A3-F393-E0A9-E50E24DCCA9E`
@@ -56,11 +56,11 @@ Réponse à `scan_wifi` (ligne séparée, avant l'état) : `{"wifi_reseaux":[{"s
 | Clé | Type | Rôle |
 |---|---|---|
 | `secteur` | booléen | `true` si le contact du relais 230 V est fermé |
-| `vbat_mv` | nombre | tension LiPo de la carte, en mV — **V3 seulement** |
+| `vbat_mv` | nombre | tension LiPo de la carte, en mV — **V3 et tour** |
 | `temp_c`, `hum_pct` | nombre | température (°C) et humidité (%) HDC1080 |
 | `press_hpa` | nombre | pression BMP280, hPa |
 | `eco2_ppm`, `tvoc_ppb` | nombre | CCS811 — seulement quand le capteur est chaud (secteur ou mode Wi-Fi) |
-| `carte` | texte | `V2` ou `V3` (fixé à la compilation) |
+| `carte` | texte | `V2`, `V3` ou `TOUR` (fixé à la compilation) |
 | `lora_dispo` | booléen | la carte gère LoRa |
 | `id_carte` | texte | n° de série : adresse MAC d'usine, 12 chiffres hexadécimaux (colonne `appareil` dans la base) |
 | `dev_eui` | texte | identifiant LoRaWAN, V3 seulement : l'adresse MAC avec `FFFE` au milieu |
@@ -108,7 +108,7 @@ L'état contient `capteurs_liste` : la liste des capteurs de la carte, dans l'or
   {"nom":"frigo","type":"bme280","adr":119,"grandeurs":["temp_c","hum_pct"],"etal":{},"present":true,"valeurs":{"temp_c_2":4.1,"hum_pct_2":82.0}}]}
 ```
 
-- `type` : `bme280`, `bmp280`, `si7021` (ou HTU21D), `hdc1080`, `ccs811`, `pont` (pont diviseur sur entrée analogique : `adr` = n° de broche, grandeur `bat12_mv`, pente = rapport du pont).
+- `type` : `bme280`, `bmp280`, `si7021` (ou HTU21D), `hdc1080`, `aht20` (ou AHT10, adresse 0x38), `ccs811`, `pont` (pont diviseur sur entrée analogique : `adr` = n° de broche, grandeur `bat12_mv`, pente = rapport du pont).
 - `adr` : adresse I2C en décimal (118 = 0x76, 119 = 0x77), ou broche pour `pont`.
 - `etal` : seulement les grandeurs dont l'étalonnage diffère de pente 1, décalage 0.
 - Nom des valeurs : le premier capteur de la liste qui publie une grandeur garde le nom de base (`temp_c`) ; les suivants ajoutent leur n° dans la liste (`temp_c_2`).
@@ -123,3 +123,26 @@ Commandes :
 | `{"etalonnage":{"temp_c":{…}}}` | (forme précédente) étalonne le capteur principal de la grandeur ; `vbat_mv` reste l'étalonnage de la LiPo de la carte |
 
 Au premier démarrage de la 0.11, la liste est créée à partir des capteurs détectés (le capteur dédié température/humidité avant le BMP280) et reprend l'étalonnage réglé auparavant.
+
+## Liaison locale (firmware 0.14.0)
+
+Dans l'état envoyé par la carte, objet `locale` :
+
+| Champ | Contenu |
+|---|---|
+| `appairee` | carte capteur : clé réseau reçue de la tour ; tour : toujours vrai |
+| `reseau` | identifiant du réseau local, 4 hexa (ex. `CDDF`) |
+| `cartes` | **tour seulement** : une entrée par carte appairée : `carte` (n° court, 6 hexa), `nom` (si donné), `pression` (vrai pour la carte dont la pression va sur l'accueil), puis, si une trame a été reçue : `age_s`, `rssi`, `releve`, `valeurs` (`temp_c`, `hum_pct`, `press_hpa`, `vbat_mv`…) |
+
+Commandes :
+
+| Commande | Effet |
+|---|---|
+| `{"cmd":"locale_chercher"}` | tour : recherche de nouvelles cartes pendant 2 min (comme USER 3 s) |
+| `{"cmd":"locale_nom","carte":"3B2F28","nom":"Chambre"}` | tour : nom affiché pour une carte (12 octets au plus) |
+| `{"cmd":"locale_pression","carte":"Chambre"}` | tour : carte dont la pression est tracée sur l'accueil (`""` = choix automatique) |
+| `{"cmd":"page"}` | tour : page suivante de l'écran |
+| `{"cmd":"locale_oublier"}` | capteur : oublie sa clé réseau ; tour : oublie toutes les cartes |
+
+Le client web présente tout cela dans la section « Liaison locale ».
+

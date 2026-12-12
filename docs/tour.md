@@ -1,0 +1,78 @@
+# Tour de contrôle (NM-EPD-420-BW)
+
+Écran e-paper 4,2" posé dans la caravane : heure, date, température et humidité intérieures, historique 24 h. Plus tard : affichage des autres cartes reçues en LoRa direct.
+
+Firmware : **`firmware/CaravaneDemo`** (depuis la version 0.12.0), comme les Heltec. La tour en est un troisième profil de carte (`carte` = `TOUR`), choisi automatiquement à la compilation avec la carte « ESP32S3 Dev Module ». Elle se règle donc depuis le même client web Bluetooth (Wi-Fi, LoRa, nom, périodes, heure, étalonnage) et ses relevés suivent le même chemin (journal en flash, LoRa → TTN → Node-RED, ou Wi-Fi).
+
+L'ancien croquis autonome `firmware/TourBeta/TourBeta.ino` (bêta 0.1, sans Bluetooth ni LoRa) reste en dépôt pour mémoire ; il n'est plus maintenu.
+Maquettes de l'écran (taille réelle 400 × 300, noir et blanc) : canevas « Tour de contrôle caravane – écran e-paper 400×300 » sur claude.ai, planche « Bêta – heure, intérieur, historique ».
+
+## Carte
+
+RockBase NM-EPD-420-BW : ESP32-S3R8 (16 Mo flash, PSRAM octale), e-paper GYE042A87 (SSD1683) avec rafraîchissement partiel ~1 s, capteur AHT20, radio SX1262 en option (module HT-RA62), lecteur microSD, codec audio ES8311. Documentation du fabricant : dépôt Gitee `Rockbase-iot/nm-epd-420`.
+
+### Brochage
+
+| Fonction | GPIO | Remarque |
+|---|---|---|
+| E-paper SCK / MOSI / CS / DC / RST / BUSY | 2 / 1 / 46 / 4 / 5 / 6 | bus FSPI |
+| AHT20 SDA / SCL | 39 / 38 | I2C, adresse 0x38, partagé avec le codec |
+| Alimentation AHT20 | 40 | HIGH = allumé |
+| Mesure LiPo | 3 | pont 2:1, activé par GPIO 43 (HIGH) |
+| LoRa NSS / RST / BUSY / DIO1 | 8 / 12 / 13 / 14 | bus HSPI (SCK 9, MOSI 10, MISO 11), partagé avec la SD (CS 7) |
+| Alimentation LoRa | 47 | HIGH = allumée |
+| Codec / ampli audio | 44 / 41 | HIGH = allumés (éteints par la tour) |
+| Bouton BOOT | 0 | actif bas, réveille la carte |
+| Bouton USER | 45 | actif bas, ne peut pas réveiller la carte |
+
+## Compilation
+
+- IDE Arduino 2.x, paquet esp32 d'Espressif 3.x.
+- Ouvrir `firmware/CaravaneDemo/CaravaneDemo.ino`.
+- Outils : carte **ESP32S3 Dev Module**, Flash Size **16MB**, PSRAM **OPI PSRAM**, USB CDC On Boot **Enabled**, Partition Scheme **8M with spiffs (3MB APP/1.5MB SPIFFS)** — le journal des relevés a besoin de la partition « spiffs » ; le schéma « 16M Flash (3MB APP/9.9MB FATFS) » utilisé par la bêta ne convient pas.
+- Bibliothèques : celles de CaravaneDemo (**U8g2**, **ArduinoJson** v7, **RadioLib** 7.8.1) plus **GxEPD2** (Jean-Marc Zingg) et **U8g2_for_Adafruit_GFX** (olikraus). L'AHT20 est lu directement, sans bibliothèque.
+- Rien à mettre dans le code : Wi-Fi, clés LoRa et heure se règlent par Bluetooth.
+
+## Mise en service
+
+1. Téléverser, puis ouvrir le client web (`index.html`) sur le téléphone et se connecter à « Tour caravane ».
+2. Le téléphone règle l'heure à la connexion. Sans heure, l'écran affiche « --:-- » et « heure non réglée ».
+3. LoRa : relever le **DevEUI** affiché par le client, déclarer l'appareil dans l'application TTN (OTAA, même JoinEUI que les Heltec), puis saisir l'AppKey dans le client (Communication → LoRa). Le décodeur TTN et le flux Node-RED sont ceux des Heltec : rien à changer.
+4. Wi-Fi (facultatif) : saisir le réseau dans le client ; en mode Wi-Fi la carte reste éveillée.
+
+## Fonctionnement
+
+- Sur batterie : réveil au début de chaque minute, mesure AHT20, rafraîchissement partiel de l'écran, veille **légère** (depuis 0.12.1 ; le bouton USER, GPIO 45, n'est pas une broche RTC et ne peut réveiller qu'une veille légère ; ~0,3 mA en veille, sans redémarrage à chaque minute). Un **relevé** (enregistré en flash et envoyé en LoRa) n'est pris que toutes les `veille_s` secondes (15 min par défaut) ; les autres réveils ne servent qu'à l'écran.
+- Rafraîchissement complet au démarrage et à chaque heure pile (efface les traces du partiel).
+- Bouton **USER** ou **BOOT** (ou mise sous tension) : la carte reste éveillée avec le Bluetooth pendant `inactivite_s` (5 min par défaut), puis se rendort. Hors de ces 5 minutes, la carte n'émet pas en Bluetooth : appuyer sur USER avant de se connecter.
+- Heure : l'ESP32-S3 la garde pendant la veille, pas sans alimentation (la carte n'a pas de RTC sauvegardée par pile). Elle est reprise automatiquement : par le **réseau LoRa** (commande DeviceTime, au premier envoi sans heure puis une fois par jour, soit 1 descendant/jour sur les 10 permis par TTN), par le téléphone à chaque connexion Bluetooth, ou par Internet en mode Wi-Fi.
+- Historique 24 h : relu dans le journal des relevés (flash), un point par quart d'heure ; il survit donc à une coupure de batterie. Seuls les relevés datés y figurent.
+- Bandeau : nom de la carte, Bluetooth, Wi-Fi, LoRa (« LoRa sans clé » tant que l'AppKey manque), tension et charge de la LiPo (« USB » sans batterie).
+- Radio : le module HT-RA62 (SX1262) est piloté comme celui de la V3 (TCXO 1,8 V) sur son propre bus HSPI, alimenté par GPIO 47 seulement pendant l'envoi. À confirmer sur la carte : si la jonction échoue, vérifier le TCXO du module.
+
+## Pages de l'écran (0.14.0)
+
+Maquette : canevas « Tour de contrôle caravane », rangée « Proposition du 12/12 ».
+
+| Page | Contenu |
+|---|---|
+| 1 Accueil | heure, température et humidité de la tour ; histogramme 24 h : barres de température de la tour + courbe de **pression** d'une carte (celle choisie depuis le téléphone, sinon la première qui en mesure ; sans pression reçue depuis 2 h : humidité de la tour) |
+| 2 Cartes | les deux premières cartes appairées côte à côte : température, humidité, pression, courbe 24 h |
+| 3 État des cartes | une ligne par carte : alimentation, signal, suivi (reçue, retard, absente), dernier contact |
+| 4… | une page par carte : historiques 24 h empilés (température, pression, humidité) avec leur tuile en face |
+
+- **USER, appui court** : page suivante (ou acceptation d'une carte qui demande l'appairage).
+- **USER, appui de 3 s** : recherche de nouvelles cartes pendant 2 min.
+- Sans appui pendant 2 min : retour à l'accueil.
+- Les historiques des cartes viennent du journal `/distants.bin` de la tour (1536 relevés, en flash).
+
+Réglages par Bluetooth (en attendant leur place dans le client web) :
+`{"cmd":"locale_nom","carte":"3B2F28","nom":"Chambre"}`, `{"cmd":"locale_pression","carte":"Chambre"}`
+(`"carte":""` = choix automatique), `{"cmd":"page"}` (page suivante).
+
+## Batterie
+
+- LiPo 1 cellule, connecteur 2 points au pas de 1,25 mm. **Polarité : BAT+ côté pastille ronde (repère CN2), GND de l'autre côté** — vérifier au multimètre, beaucoup de batteries du commerce sont câblées à l'inverse.
+- Logement : 30 × 35 mm, 6 mm de profondeur. Format visé : 502030 ou 503030 (5 mm d'épaisseur).
+- Chargeur LGS4056H (linéaire, jusqu'à 1 A) : le courant est fixé par R18 (RPROG). À mesurer avant d'utiliser une batterie de moins de 500 mAh (courant de charge ≤ capacité).
+- Charge par la prise USB-C, LED CHG allumée pendant la charge, LED Done en fin de charge.

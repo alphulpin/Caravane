@@ -1,9 +1,10 @@
 // ==== Caravane =======================================================================
-// Lora.cpp — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Lora.cpp — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
 #include "Lora.h"
+#include "Horloge.h"
 #include "Journal.h"
 #include "Releves.h"
 
@@ -35,6 +36,10 @@ void Lora::sauverSession() {}
 size_t Lora::chargeMax() { return 0; }
 void Lora::oublier(bool) {}
 bool Lora::connecter() { return false; }
+void Lora::demanderHeure() {}
+void Lora::lireHeure() {}
+void Lora::couper() {}
+SX1262* Lora::radioPrete() { return nullptr; }
 String Lora::texteEtat() const { return "absent (carte sans LoRa)"; }
 
 #else
@@ -43,9 +48,43 @@ String Lora::texteEtat() const { return "absent (carte sans LoRa)"; }
 #include <SPI.h>
 #include <Preferences.h>
 
-// Heltec WiFi LoRa 32 V3 : SX1262 sur SPI (SCK 9, MISO 11, MOSI 10), NSS 8, DIO1 14, RESET 12, BUSY 13
+// SX1262 sur SPI (SCK 9, MISO 11, MOSI 10), NSS 8, DIO1 14, RESET 12, BUSY 13 : mêmes broches sur
+// la Heltec V3 et sur la tour (module HT-RA62). Sur la tour, l'écran e-paper occupe le bus SPI
+// principal (FSPI) : la radio a son propre bus (HSPI) et une alimentation commandée (GPIO47).
+#if CARTE_TOUR
+#include "driver/gpio.h"
+static SPIClass spiLora(HSPI);
+static SX1262 radio = new Module(8, 14, 12, 13, spiLora);
+#else
 static SX1262 radio = new Module(8, 14, 12, 13);
+#endif
 static LoRaWANNode noeud(&radio, &EU868);
+static bool radioDemarree = false;
+
+SX1262* Lora::radioPrete() {
+  if (radioDemarree) return &radio;
+#if CARTE_TOUR
+  gpio_hold_dis((gpio_num_t)BROCHE_LORA_EN);         // maintenue à l'état bas pendant la veille
+  pinMode(BROCHE_LORA_EN, OUTPUT);
+  digitalWrite(BROCHE_LORA_EN, HIGH);                // alimente le module radio
+  delay(10);
+  spiLora.begin(9, 11, 10, 8);
+#else
+  SPI.begin(9, 11, 10, 8);
+#endif
+  int16_t e = radio.begin(868.0, 125.0, 9, 7, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, 14, 8, 1.8, false);
+  if (e != RADIOLIB_ERR_NONE) {
+    journalf("LoRa : radio introuvable (code %d)\n", e);
+    return nullptr;
+  }
+  radioDemarree = true;
+  return &radio;
+}
+
+void Lora::couper() {
+  _pret = false;
+  radioDemarree = false;
+}
 
 // Session LoRaWAN conservée pendant la veille profonde (la mémoire RTC n'est perdue qu'à la
 // coupure d'alimentation ou au téléversement)
@@ -54,6 +93,8 @@ RTC_DATA_ATTR static bool sessionRtcValide = false;
 // Échecs de connexion successifs : on espace les tentatives pour économiser la batterie
 RTC_DATA_ATTR static uint8_t echecsConnexion = 0;
 RTC_DATA_ATTR static uint16_t tentativesSautees = 0;
+RTC_DATA_ATTR static uint32_t heureReseauLe = 0;    // epoch de la dernière mise à l'heure par le réseau
+static bool heureDemandee = false;
 
 static uint64_t hexVersU64(const String& h) {
   uint64_t v = 0;
@@ -83,13 +124,12 @@ bool Lora::demarrer(const String& devEuiHex, const String& joinEuiHex, const Str
     journalln("LoRa : AppKey absente ou invalide (à saisir depuis le téléphone)");
     return false;
   }
-  SPI.begin(9, 11, 10, 8);
-  int16_t e = radio.begin(868.0, 125.0, 9, 7, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, 14, 8, 1.8, false);
-  if (e != RADIOLIB_ERR_NONE) {
-    journalf("LoRa : radio introuvable (code %d)\n", e);
-    _etat.code = e;
+  radioDemarree = false;                             // radio réinitialisée à chaque démarrage LoRaWAN
+  if (!radioPrete()) {
+    _etat.code = RADIOLIB_ERR_CHIP_NOT_FOUND;
     return false;
   }
+  int16_t e;
   // LoRaWAN 1.0.x : une seule clé (AppKey), nwkKey = NULL
   e = noeud.beginOTAA(hexVersU64(joinEuiHex), hexVersU64(devEuiHex), nullptr, appKey);
   if (e != RADIOLIB_ERR_NONE) {
@@ -169,6 +209,7 @@ bool Lora::envoyer(const uint8_t* donnees, size_t taille, uint8_t port) {
     _etat.code = RADIOLIB_ERR_UPLINK_UNAVAILABLE;
     return false;
   }
+  demanderHeure();
   LoRaWANEvent_t montant, descendant;
   uint8_t recu[32];
   size_t tailleRecue = 0;
@@ -177,6 +218,8 @@ bool Lora::envoyer(const uint8_t* donnees, size_t taille, uint8_t port) {
   _etat.toaMs = noeud.getLastToA();
   _etat.trames = noeud.getFCntUp();
   if (e > 0) { _etat.rssi = (int16_t)radio.getRSSI(); _etat.snr = radio.getSNR(); }
+  if (e > 0) lireHeure();
+  heureDemandee = false;
   sauverSession();
   if (e < RADIOLIB_ERR_NONE) {
     journalf("LoRa : échec d'envoi (code %d)\n", e);
@@ -187,6 +230,26 @@ bool Lora::envoyer(const uint8_t* donnees, size_t taille, uint8_t port) {
            (unsigned long)montant.fCnt, (unsigned)taille, port, (unsigned long)_etat.toaMs, montant.datarate,
            e > 0 ? ", réponse du réseau reçue" : "");
   return true;
+}
+
+// Heure du réseau (commande MAC DeviceTime, LoRaWAN 1.0.3) : la réponse arrive dans la fenêtre de
+// réception qui suit l'envoi. Une fois par jour au plus (TTN : 10 descendants par jour et par carte),
+// et tout de suite si la carte n'a pas d'heure (coupure de batterie).
+void Lora::demanderHeure() {
+  bool besoin = !Horloge::valide() || !heureReseauLe ||
+                (uint32_t)Horloge::epoch() - heureReseauLe >= 24UL * 3600;
+  if (!besoin) return;
+  if (noeud.sendMacCommandReq(RADIOLIB_LORAWAN_MAC_DEVICE_TIME) == RADIOLIB_ERR_NONE) heureDemandee = true;
+}
+
+void Lora::lireHeure() {
+  if (!heureDemandee) return;
+  uint32_t t = 0;
+  uint16_t ms = 0;
+  if (noeud.getMacDeviceTimeAns(&t, &ms, true) != RADIOLIB_ERR_NONE) return;
+  if (!Horloge::regler((int64_t)t)) return;
+  heureReseauLe = t;
+  journalf("LoRa : heure reçue du réseau (%s)\n", Horloge::iso8601((time_t)t).c_str());
 }
 
 size_t Lora::chargeMax() {

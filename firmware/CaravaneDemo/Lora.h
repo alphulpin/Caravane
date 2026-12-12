@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.h — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Lora.h — firmware CaravaneDemo, version 0.13.0 — dernière modification : 2026-12-12
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -14,6 +14,8 @@
 #pragma once
 #include <Arduino.h>
 #include "Config.h"
+
+class SX1262;                   // RadioLib
 
 // Résultat du dernier échange, pour le téléphone et le journal
 struct EtatLora {
@@ -43,12 +45,22 @@ public:
   // Oublie la session ; avec aussiNonces, oublie aussi les nonces (nouvelle clé : la carte repart
   // de zéro, il faut alors aussi réinitialiser les nonces de l'appareil dans TTN)
   void oublier(bool aussiNonces);
+  // Après une coupure de la radio (veille légère de la tour) : tout sera réinitialisé au prochain
+  // demarrer(), session comprise (restaurée depuis la copie RTC)
+  void couper();
+
+  // Radio seule (alimentation, bus, puce), sans LoRaWAN : sert aussi à la liaison locale
+  // (LiaisonLocale), qui n'a pas besoin d'AppKey. Renvoie la radio prête, ou nullptr.
+  // Le LoRaWAN reconfigure entièrement la radio avant chaque envoi : les deux usages cohabitent.
+  static SX1262* radioPrete();
 
   const EtatLora& etat() const { return _etat; }
   String texteEtat() const;     // « connecté », « non connecté (code) », « clé manquante »…
 
 private:
   bool connecter();
+  void demanderHeure();         // DeviceTimeReq : au démarrage sans heure, puis une fois par jour
+  void lireHeure();
   bool _pret = false;
   EtatLora _etat;
 };

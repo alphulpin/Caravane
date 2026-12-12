@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Releves.cpp — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-29
+// Releves.cpp — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -186,6 +186,21 @@ bool Releves::dernier(Releve& r, uint16_t& index) {
   bool ok = f.read((uint8_t*)&r, sizeof(r)) == sizeof(r);
   f.close();
   return ok;
+}
+
+size_t Releves::recents(Releve* sortie, size_t max) {
+  if (!_pret || _nombre == 0 || max == 0) return 0;
+  File f = LittleFS.open(CHEMIN, "r");
+  if (!f) return 0;
+  size_t n = min((size_t)_nombre, max);
+  size_t lus = 0;
+  for (size_t i = 0; i < n; i++) {
+    uint16_t idx = (_debut + _nombre - n + i) % RELEVES_CAPACITE;
+    f.seek(position(idx));
+    if (f.read((uint8_t*)&sortie[lus], sizeof(Releve)) == sizeof(Releve)) lus++;
+  }
+  f.close();
+  return lus;
 }
 
 void Releves::marquerPublies(const uint16_t* index, size_t n) {

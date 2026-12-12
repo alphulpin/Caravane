@@ -1,10 +1,14 @@
 // ==== Caravane =======================================================================
-// Ecran.cpp — firmware CaravaneDemo, version 0.11.1 — dernière modification : 2026-11-17
+// Ecran.cpp — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
 #include "Ecran.h"
 #include "Config.h"
+
+#if !CARTE_TOUR
+
+// ---------- Heltec V2 et V3 : OLED ----------
 
 static const uint8_t CARACTERES_PAR_LIGNE = 21;   // police 6 px sur 128 px
 
@@ -12,7 +16,7 @@ Ecran::Ecran() : _oled(U8G2_R0, BROCHE_OLED_RST, BROCHE_OLED_SCL, BROCHE_OLED_SD
 
 void Ecran::demarrer(bool busPartage) {
   pinMode(BROCHE_VEXT, OUTPUT);
-  digitalWrite(BROCHE_VEXT, LOW);    // Vext actif à l'état bas
+  digitalWrite(BROCHE_VEXT, VEXT_ACTIF);
   delay(50);
   if (busPartage) _oled.setBusClock(100000);   // le CCS811 étire l'horloge : 100 kHz
   _oled.begin();
@@ -25,7 +29,7 @@ void Ecran::demarrer(bool busPartage) {
 void Ecran::eteindre() {
   if (_demarre) _oled.setPowerSave(1);   // pas d'écran démarré lors d'un réveil rapide
   pinMode(BROCHE_VEXT, OUTPUT);
-  digitalWrite(BROCHE_VEXT, HIGH);
+  digitalWrite(BROCHE_VEXT, !VEXT_ACTIF);
 }
 
 void Ecran::sommeil(bool actif) {
@@ -48,3 +52,5 @@ void Ecran::afficher(const String& l1, const String& l2, const String& l3, const
   _oled.print(etat.substring(0, CARACTERES_PAR_LIGNE));
   _oled.sendBuffer();
 }
+
+#endif
