@@ -171,11 +171,12 @@ panels = [
 
 # Nuits à Paris (coucher → lever suivant), calculées à la volée (équation du lever du soleil, précision
 # ~1 min) : rien n'est stocké ni téléchargé. Une annotation avec fin = une bande sombre sur les courbes.
+# Jours calculés jusqu'au lendemain de la fin de plage : la nuit en cours a besoin du lever de demain.
 LAT, LON = 48.8566, 2.3522
 NUITS = ("with jours as (\n"
          "  select j::date as jour,\n"
          "         extract(epoch from j::date + time '12:00') / 86400 + 2440587.5 - 2451545.0 - " + str(LON) + " / 360 as js\n"
-         "  from generate_series($__timeFrom()::timestamptz - interval '1 day', $__timeTo()::timestamptz, interval '1 day') j),\n"
+         "  from generate_series($__timeFrom()::timestamptz - interval '1 day', $__timeTo()::timestamptz + interval '1 day', interval '1 day') j),\n"
          "anomalie as (select jour, js, 357.5291 + 0.98560028 * js as m from jours),\n"
          "ecliptique as (\n"
          "  select jour, js, m, m + 1.9148 * sind(m) + 0.02 * sind(2 * m) + 0.0003 * sind(3 * m) + 282.9372 as l\n"
