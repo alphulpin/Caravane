@@ -404,6 +404,22 @@
           "rawQuery": true,
           "rawSql": "select recu_le as time, coalesce(nullif(config->>'nom', ''), appareil) || ' : ' || evenement as text\nfrom config\nwhere appareil in ($carte) and evenement <> 'periodique' and $__timeFilter(recu_le)"
         }
+      },
+      {
+        "name": "Nuit (Paris)",
+        "enable": true,
+        "iconColor": "#3f51b5",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "domotique-pg"
+        },
+        "target": {
+          "refId": "Nuits",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "with jours as (\n  select j::date as jour,\n         extract(epoch from j::date + time '12:00') / 86400 + 2440587.5 - 2451545.0 - 2.3522 / 360 as js\n  from generate_series($__timeFrom()::timestamptz - interval '1 day', $__timeTo()::timestamptz, interval '1 day') j),\nanomalie as (select jour, js, 357.5291 + 0.98560028 * js as m from jours),\necliptique as (\n  select jour, js, m, m + 1.9148 * sind(m) + 0.02 * sind(2 * m) + 0.0003 * sind(3 * m) + 282.9372 as l\n  from anomalie),\ntransit as (\n  select jour, 2451545.0 + js + 0.0053 * sind(m) - 0.0069 * sind(2 * l) as jt,\n         asind(sind(l) * sind(23.4397)) as decl from ecliptique),\nsoleil as (\n  select jour, to_timestamp((jt - w / 360 - 2440587.5) * 86400) as lever,\n         to_timestamp((jt + w / 360 - 2440587.5) * 86400) as coucher\n  from (select jour, jt, acosd((sind(-0.833) - sind(48.8566) * sind(decl))\n                              / (cosd(48.8566) * cosd(decl))) as w from transit) t),\nnuits as (select coucher, lead(lever) over (order by jour) as lever from soleil)\nselect coucher as time, lever as timeend,\n  'Nuit à Paris : coucher ' || to_char(coucher at time zone 'Europe/Paris', 'HH24:MI')\n  || ', lever ' || to_char(lever at time zone 'Europe/Paris', 'HH24:MI') as text\nfrom nuits where lever is not null"
+        }
       }
     ]
   }

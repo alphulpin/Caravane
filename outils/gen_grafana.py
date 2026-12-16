@@ -169,6 +169,31 @@ panels = [
           None, {"showHeader": True, "cellHeight": "sm", "footer": {"show": False}}),
 ]
 
+# Nuits à Paris (coucher → lever suivant), calculées à la volée (équation du lever du soleil, précision
+# ~1 min) : rien n'est stocké ni téléchargé. Une annotation avec fin = une bande sombre sur les courbes.
+LAT, LON = 48.8566, 2.3522
+NUITS = ("with jours as (\n"
+         "  select j::date as jour,\n"
+         "         extract(epoch from j::date + time '12:00') / 86400 + 2440587.5 - 2451545.0 - " + str(LON) + " / 360 as js\n"
+         "  from generate_series($__timeFrom()::timestamptz - interval '1 day', $__timeTo()::timestamptz, interval '1 day') j),\n"
+         "anomalie as (select jour, js, 357.5291 + 0.98560028 * js as m from jours),\n"
+         "ecliptique as (\n"
+         "  select jour, js, m, m + 1.9148 * sind(m) + 0.02 * sind(2 * m) + 0.0003 * sind(3 * m) + 282.9372 as l\n"
+         "  from anomalie),\n"
+         "transit as (\n"
+         "  select jour, 2451545.0 + js + 0.0053 * sind(m) - 0.0069 * sind(2 * l) as jt,\n"
+         "         asind(sind(l) * sind(23.4397)) as decl from ecliptique),\n"
+         "soleil as (\n"
+         "  select jour, to_timestamp((jt - w / 360 - 2440587.5) * 86400) as lever,\n"
+         "         to_timestamp((jt + w / 360 - 2440587.5) * 86400) as coucher\n"
+         "  from (select jour, jt, acosd((sind(-0.833) - sind(" + str(LAT) + ") * sind(decl))\n"
+         "                              / (cosd(" + str(LAT) + ") * cosd(decl))) as w from transit) t),\n"
+         "nuits as (select coucher, lead(lever) over (order by jour) as lever from soleil)\n"
+         "select coucher as time, lever as timeend,\n"
+         "  'Nuit à Paris : coucher ' || to_char(coucher at time zone 'Europe/Paris', 'HH24:MI')\n"
+         "  || ', lever ' || to_char(lever at time zone 'Europe/Paris', 'HH24:MI') as text\n"
+         "from nuits where lever is not null")
+
 ANNOT = ("select recu_le as time, coalesce(nullif(config->>'nom', ''), appareil) || ' : ' || evenement as text\n"
          "from config\nwhere appareil in ($carte) and evenement <> 'periodique' and $__timeFilter(recu_le)")
 # Cartes caravane seulement (n° de série = MAC, 12 hexa) : la base contient aussi d'autres appareils
@@ -199,11 +224,14 @@ tableau = {
   "templating": {"list": [variable("carte", "Carte", var_carte), variable("grandeur", "Grandeur", var_grandeur)]},
   "panels": panels,
   # Changements de configuration marqués sur les courbes
+  # et nuits (coucher → lever à Paris) en bandes sombres ; décochables en haut du tableau
   "annotations": {"list": [{
     "name": "Configuration", "enable": True, "iconColor": "purple", "datasource": DS,
-    "target": {"refId": "Anno", "editorMode": "code", "format": "table", "rawQuery": True, "rawSql": ANNOT}}]},
+    "target": {"refId": "Anno", "editorMode": "code", "format": "table", "rawQuery": True, "rawSql": ANNOT}}, {
+    "name": "Nuit (Paris)", "enable": True, "iconColor": "#3f51b5", "datasource": DS,
+    "target": {"refId": "Nuits", "editorMode": "code", "format": "table", "rawQuery": True, "rawSql": NUITS}}]},
 }
 json.dump(tableau, open(os.path.join(ICI, "..", "grafana", "caravane-releves.json"), "w"), ensure_ascii=False, indent=2)
-requetes = [t["rawSql"] for p in panels for t in p["targets"]] + [var_carte, var_grandeur, ANNOT]
+requetes = [t["rawSql"] for p in panels for t in p["targets"]] + [var_carte, var_grandeur, ANNOT, NUITS]
 json.dump(requetes, open("/tmp/requetes.json", "w"))
 print(len(panels), "panneaux,", len(requetes), "requêtes")

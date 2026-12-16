@@ -16,7 +16,10 @@ Pour les cartes et grandeurs choisies (listes « Carte » et « Grandeur » en h
 - une courbe par grandeur (une série par carte) : un nouveau capteur apparaît tout seul dans la liste ; résolution automatique selon la plage (relevés jusqu'à 7 jours, moyennes horaires jusqu'à 90 jours, journalières au-delà, avec min/max en pointillés). Chaque carte est une série séparée (transformation « Partition by values ») : sinon Grafana aligne les horodatages des cartes et intercale des vides qui réduisent les courbes à des points ;
 - bandeau secteur / batterie dans le temps ;
 - tableau des 200 derniers relevés ;
-- les démarrages et changements de configuration, marqués sur les courbes.
+- les démarrages et changements de configuration, marqués sur les courbes ;
+- les nuits à Paris (du coucher au lever du soleil), en bandes sombres sur les courbes : les heures sont
+  calculées par la requête elle-même (équation du lever du soleil, précision d'environ une minute), rien
+  n'est stocké ni téléchargé. Case « Nuit (Paris) » en haut du tableau pour les masquer.
 
 Il lit la vue `series` (format « appareil / grandeur / date / valeur », voir `docs/donnees.md`).
 La liste « Carte » ne montre que les cartes caravane (n° de série à 12 chiffres hexadécimaux) :
