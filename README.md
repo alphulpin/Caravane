@@ -47,7 +47,8 @@ Le modèle est reconnu à la compilation (« ESP32S3 Dev Module » → tour, aut
 - **Aucune communication** : sur batterie, veille profonde après 5 min sans activité ; réveil toutes les 15 min pour un relevé éclair (sans écran ni Bluetooth), par le bouton ou au retour du secteur.
 - **Secteur** : pas de veille, qualité d'air (CCS811) active ; l'écran s'éteint après 5 min sans activité.
 - **Wi-Fi** : pas de veille, capteur de qualité d'air maintenu chaud, heure réglée par Internet (NTP), publication sur le serveur de **tous les relevés non publiés**, y compris ceux accumulés hors connexion.
-- **LoRa** : à venir (V3) ; seul le dernier relevé sera envoyé.
+- **LoRaWAN** (V3 et tour, via la passerelle et TTN) : le dernier relevé part toutes les `veille_s` (15 min par défaut), avec la configuration de la carte quand la trame reste dans la limite du débit. Les relevés accumulés hors connexion ne sont pas renvoyés par LoRa (débit et temps d'émission TTN trop limités) : seul le Wi-Fi rattrape le retard. Hors Wi-Fi, le relevé envoyé en LoRa est marqué publié. L'heure est reprise du réseau (DeviceTime) une fois par jour.
+- **Liaison locale** (V3 → tour, LoRa 869,525 MHz hors LoRaWAN) : chaque capteur appairé envoie aussi ses relevés à la tour, qui les affiche, les garde en historique et lui renvoie l'heure. Appairage par boutons, sans Bluetooth ; émission par créneaux pour ménager les batteries. Voir `docs/liaison-locale.md` et `docs/tour.md`.
 
 Tout se règle depuis le client web : nom de la carte (Réglages) ; étalonnage pente/décalage de chaque grandeur ; mode de communication, réseau Wi-Fi (recherche depuis la carte), serveur (adresse et clé), période des relevés, broches (Administration).
 
