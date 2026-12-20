@@ -4,7 +4,7 @@ Le firmware est compilé par GitHub à chaque modification poussée dans `firmwa
 
 ## Comment ça marche
 
-1. **Compilation (GitHub Actions, `.github/workflows/firmware.yml`).** À chaque `push` qui touche `firmware/`, GitHub compile les trois cartes (V2, V3, tour). Il publie ensuite une version `v<FIRMWARE_VERSION>`, visible dans *Releases* sur la page du dépôt, avec deux fichiers par carte :
+1. **Compilation (GitHub Actions, `.github/workflows/firmware.yml`).** À chaque `push` qui touche `firmware/`, GitHub compile la V3 et la tour ; la V2 se compile dans l'IDE, comme avant. Le cœur ESP32, les bibliothèques et les objets déjà compilés sont gardés en cache d'une compilation à l'autre (quelques minutes de gagnées). Il publie ensuite une version `v<FIRMWARE_VERSION>`, visible dans *Releases* sur la page du dépôt, avec deux fichiers par carte :
    - `CaravaneDemo-<carte>.bin` : la mise à jour sans câble ;
    - `CaravaneDemo-<carte>-complet.bin` : le flashage par câble à l'adresse 0x0 (bootloader, partitions et application).
 
@@ -35,7 +35,7 @@ Pensez à **monter la version** à chaque modification. Si la version ne change 
 |---|---|---|
 | Heltec V3 | oui | deux emplacements d'application (table de partitions par défaut, 8 Mo) |
 | Tour NM-EPD-420 | oui | schéma « 8M with spiffs (3MB APP/1.5MB SPIFFS) » |
-| Heltec V2 | non | le schéma « Huge APP », nécessaire à la taille du firmware, n'a qu'un emplacement |
+| Heltec V2 | non | le schéma « Huge APP », nécessaire à la taille du firmware, n'a qu'un emplacement ; compilée dans l'IDE seulement |
 
 Les fichiers sont téléchargés uniquement depuis les versions de ce dépôt : la carte refuse toute autre adresse (`MAJ_URL_PREFIXE` dans `Config.h`). La carte ne vérifie pas le certificat HTTPS. L'empreinte, lue par le téléphone auprès de GitHub en HTTPS vérifié, garantit que le fichier installé est bien celui publié.
 

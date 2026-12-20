@@ -1,5 +1,6 @@
-# Compile le firmware CaravaneDemo pour chaque carte à chaque modification poussée dans
-# firmware/, puis publie une version GitHub « v<FIRMWARE_VERSION> » avec les fichiers :
+# Compile le firmware CaravaneDemo de la V3 et de la tour à chaque modification poussée dans
+# firmware/ (la V2, sans mise à jour sans câble, se compile dans l'IDE), puis publie une
+# version GitHub « v<FIRMWARE_VERSION> » avec les fichiers :
 #   CaravaneDemo-<carte>.bin          mise à jour sans câble (page de réglage > Administration)
 #   CaravaneDemo-<carte>-complet.bin  flashage par câble à l'adresse 0x0 (ESP32Tool, esptool)
 # Même version déjà publiée : ses fichiers sont remplacés. Penser à monter FIRMWARE_VERSION
@@ -27,8 +28,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - carte: V2
-            fqbn: esp32:esp32:heltec_wifi_kit_32:PartitionScheme=huge_app
           - carte: V3
             fqbn: esp32:esp32:heltec_wifi_lora_32_V3
           - carte: TOUR
@@ -36,17 +35,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: arduino/setup-arduino-cli@v2
+      # Cœur ESP32, bibliothèques et objets déjà compilés (cœur, bibliothèques) gardés d'une
+      # compilation à l'autre : seuls les fichiers du croquis sont recompilés.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+            ~/.cache/arduino
+          key: arduino-${{ matrix.carte }}-${{ hashFiles('.github/workflows/firmware.yml') }}-${{ github.run_id }}
+          restore-keys: arduino-${{ matrix.carte }}-${{ hashFiles('.github/workflows/firmware.yml') }}-
       - name: Bibliothèques
         run: |
-          arduino-cli config init --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli config init --overwrite --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli lib install "U8g2" "ArduinoJson" "RadioLib@7.8.1" "GxEPD2" "U8g2_for_Adafruit_GFX"
           arduino-cli lib list
       - name: Compilation ${{ matrix.carte }}
         run: |
           # Cœur ESP32 3.x seulement (la 4.0 a retiré la bibliothèque BLE utilisée par LiaisonBLE),
-          # du plus récent au plus ancien : on garde le premier qui compile (la V2 déborde de
-          # quelques octets d'IRAM avec certaines versions).
+          # du plus récent au plus ancien : on garde le premier qui compile.
           VERSIONS=$(arduino-cli core search esp32:esp32 --all --format json \
               | jq -r '[.. | objects | select(.id? == "esp32:esp32") | .releases? // {} | keys[]] | .[]' \
               | grep -E '^3\.[0-9]+\.[0-9]+$' | sort -Vr | head -8)
