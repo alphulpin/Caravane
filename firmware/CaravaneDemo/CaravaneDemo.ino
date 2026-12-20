@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.15.0 — dernière modification : 2026-12-12
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.16.0 — dernière modification : 2026-12-20
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -49,6 +49,7 @@
 #include "Releves.h"
 #include "LiaisonLocale.h"
 #include "Energie.h"
+#include "MiseAJour.h"
 
 Reglages reglages;
 Ecran ecran;
@@ -585,6 +586,8 @@ String etatJson() {
   ajouterMesures(doc);
   // Identification et administration
   doc[CLE_CARTE]      = CARTE_NOM;
+  doc["firmware"]     = FIRMWARE_VERSION;
+  doc["maj_capacite"] = MiseAJour::capacite();   // 0 : pas de mise à jour sans câble
   {                                                  // liaison locale (docs/liaison-locale.md)
     JsonObject loc = doc["locale"].to<JsonObject>();
     loc["appairee"] = locale.appairee();
@@ -681,6 +684,49 @@ void appliquerComm() {
   capteurs.activerQualiteAir(capteurChaud());
 }
 
+// ---------- Mise à jour sans câble (voir MiseAJour.h) ----------
+static void progresMaj(uint8_t pct) {
+  if (pct % 5) return;
+  ble.envoyerLigne("{\"maj\":{\"etat\":\"telechargement\",\"pct\":" + String(pct) + "}}");
+  ecran.afficher("Mise a jour", "du firmware", String(pct) + " %", "", "ne pas couper");
+}
+
+static void lancerMiseAJour(JsonDocument& doc) {
+  auto etat = [](const char* e, const String& detail) {
+    JsonDocument r;
+    r["maj"]["etat"] = e;
+    if (detail.length()) r["maj"]["detail"] = detail;
+    String l;
+    serializeJson(r, l);
+    ble.envoyerLigne(l);
+  };
+  if (!MiseAJour::capacite()) { etat("erreur", "pas de mise à jour sans câble sur cette carte"); return; }
+  // Wi-Fi : celui réglé sur la carte, démarré pour l'occasion si la carte n'est pas en mode Wi-Fi
+  if (!reseau.connecte()) {
+    if (reglages.wifiSsid().length() == 0) { etat("erreur", "aucun réseau Wi-Fi réglé"); return; }
+    etat("wifi", reglages.wifiSsid());
+    reseau.demarrer(reglages.wifiSsid(), reglages.wifiMdp());
+    uint32_t t0 = millis();
+    while (!reseau.connecte() && millis() - t0 < 30000) { reseau.entretenir(); delay(200); }
+    if (!reseau.connecte()) {
+      etat("erreur", "Wi-Fi « " + reglages.wifiSsid() + " » injoignable");
+      appliquerComm();                               // retour au mode de communication réglé
+      return;
+    }
+  }
+  etat("telechargement", "");
+  String erreur;
+  if (MiseAJour::installer(doc["url"] | "", doc["taille"] | 0UL, doc["sha256"] | "", erreur, progresMaj)) {
+    etat("installe", doc["version"] | "");
+    ecran.afficher("Mise a jour", "installee", "redemarrage", "", "");
+    delay(1500);                                     // le temps que le téléphone reçoive la réponse
+    ESP.restart();
+  }
+  journalf("Mise à jour : échec, %s\n", erreur.c_str());
+  etat("erreur", erreur);
+  appliquerComm();
+}
+
 // Traite une ligne JSON venue du téléphone. Champ absent, vide ou nul = pas de changement.
 void traiterCommande(const String& ligne) {
   if (ligne.length() == 0) return;
@@ -767,6 +813,7 @@ void traiterCommande(const String& ligne) {
   }
 
   const String cmd = doc[CLE_CMD] | "";
+  if (cmd == "maj") { lancerMiseAJour(doc); return; }   // ne revient pas si la mise à jour réussit
   if (cmd == "scan_wifi") ble.envoyerLigne(reseau.scanner());
   else if (cmd == "detecter") {                      // capteurs I2C trouvés, pour pré-remplir la liste
     JsonDocument d;

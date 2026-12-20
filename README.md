@@ -13,6 +13,7 @@ Domotique de caravane sur carte Heltec (ESP32) : surveillance de l'alimentation 
 | `docs/liaison-locale.md` | Liaison locale capteurs ↔ tour (projet de spécification) : trames, accusé avec heure, créneaux, suivi des cartes. |
 | `docs/tour.md` | Tour de contrôle (profil `TOUR` de CaravaneDemo) : brochage, compilation, mise en service, fonctionnement, batterie. |
 | `grafana/caravane-releves.json` | Tableau de bord Grafana, chargé automatiquement par le Grafana du VPS (voir `docs/grafana.md`). |
+| `docs/mise-a-jour.md` | Mise à jour des cartes sans PC : compilation automatique sur GitHub, installation par Wi-Fi depuis la page de réglage. |
 | `docs/protocole-ble.md` | Protocole Bluetooth carte ↔ téléphone (champs JSON). |
 | `docs/cablage.md` | Brochage des capteurs et du contact secteur, pour V2 et V3. |
 | `docs/grafana.md` | Visualisation des relevés dans Grafana (grafana.apidev.biz). |

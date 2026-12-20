@@ -142,6 +142,7 @@ Commandes :
 | `{"cmd":"locale_chercher"}` | tour : recherche de nouvelles cartes pendant 2 min (comme USER 3 s) |
 | `{"cmd":"locale_nom","carte":"3B2F28","nom":"Chambre"}` | tour : nom affiché pour une carte (12 octets au plus) |
 | `{"cmd":"locale_pression","carte":"Chambre"}` | tour : carte dont la pression est tracée sur l'accueil (`""` = choix automatique) |
+| `{"cmd":"maj","url":"https://github.com/alphulpin/Caravane/releases/download/v0.16.0/CaravaneDemo-V3.bin","taille":1500000,"sha256":"…","version":"0.16.0"}` | mise à jour sans câble (voir `docs/mise-a-jour.md`) : la carte répond par des lignes `{"maj":{"etat":"wifi"\|"telechargement"\|"installe"\|"erreur","pct":…,"detail":"…"}}`, puis redémarre si tout est bon. L'état de la carte donne `firmware` (version) et `maj_capacite` (octets, 0 = pas de mise à jour sans câble). |
 | `{"cmd":"page"}` | tour : page suivante de l'écran |
 | `{"cmd":"locale_oublier"}` | capteur : oublie sa clé réseau ; tour : oublie toutes les cartes |
 

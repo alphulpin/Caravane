@@ -282,6 +282,7 @@ input[type=text]{font-family:var(--sans);font-weight:400}
     <summary>Administration</summary>
     <dl>
       <div><dt>Carte</dt><dd id="aCarte">--</dd></div>
+      <div><dt>Firmware</dt><dd id="majCarte">--</dd></div>
       <div><dt>N° de série (MAC)</dt><dd id="aId" style="font-size:.85rem">--</dd></div>
       <div><dt>DevEUI (LoRa)</dt><dd id="aEui" style="font-size:.85rem">--</dd></div>
       <div><dt>Relevés en mémoire</dt><dd id="aRel">--</dd></div>
@@ -375,6 +376,15 @@ input[type=text]{font-family:var(--sans);font-weight:400}
       <button id="btnBrochesDefaut" type="button" disabled>Broches par défaut</button>
       <button id="btnBroches" type="button" disabled>Enregistrer et redémarrer</button>
     </div>
+    <p class="sous">Mise à jour du firmware</p>
+    <div class="pile">
+      <label for="majVersion">Version à installer</label>
+      <select id="majVersion" disabled><option value="">Connectez la carte</option></select>
+      <small id="majInfo">Versions compilées automatiquement sur GitHub à chaque modification du firmware. La carte les télécharge par le Wi-Fi réglé ci-dessus : le partage de connexion du téléphone convient.</small>
+    </div>
+    <button id="btnMaj" type="button" disabled>Installer par Wi-Fi</button>
+    <p class="note" id="noteMaj" role="status"></p>
+
     <button id="btnRedem" type="button" disabled>Redémarrer la carte</button>
   </details>
 
@@ -393,6 +403,9 @@ const NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
 const $ = id => document.getElementById(id);
 const fr = (n, d) => Number(n).toLocaleString("fr-FR", {minimumFractionDigits: d, maximumFractionDigits: d});
 let lien = null;         // liaison active : {envoyer(texte), fermer()}
+let versionsPubliees = null;   // [{version, date, assets:[{name, url, taille, sha256}]}]
+let carteMaj = {carte: null, firmware: null, capacite: 0, ssid: ""};
+let majEnCours = false;
 let attente = "";        // commande en cours : "cfg", "heure", "defaut" ou ""
 let horloge = null;      // {carte: epoch s reçu, tz: minutes, recu: Date.now() à la réception}
 let lignes = [];
@@ -411,6 +424,7 @@ function majEtat(etat, texte){
   const e = $("etat"); e.dataset.etat = etat; e.textContent = texte;
   const actif = etat === "ok" || etat === "demo";
   for (const id of ["btnLire","btnEcrire","btnHeure","btnDefaut","btnScan","btnAdmin","btnEnvoiNow","btnBroches","btnBrochesDefaut","btnRedem","btnEffNom","btnEffRel","btnEtal","btnEtalDefaut","journal","btnCapt","btnCaptAjout","btnCaptDetect","btnLocChercher","btnLocOublier","btnEnergie","btnEnergieRaz"]) $(id).disabled = !actif;
+  if (!actif) { carteMaj = {carte: null, firmware: null, capacite: 0, ssid: ""}; majEnCours = false; try { remplirVersions(); } catch {} }
   $("btnConn").textContent = etat === "ok" ? "Déconnecter" : "Connecter la carte";
   $("btnConn").disabled = etat === "attente" || etat === "demo";
   $("btnDemo").textContent = etat === "demo" ? "Quitter la démonstration" : "Démonstration sans carte";
@@ -634,6 +648,9 @@ function afficherAdmin(m, remplir){
     $("dSect").textContent = "(" + m.broches_defaut.secteur + ")";
   }
   $("avisRedem").hidden = !m.redemarrage_requis;
+  carteMaj = {carte: m.carte, firmware: m.firmware || null, capacite: m.maj_capacite || 0, ssid: m.wifi_ssid || ""};
+  if (m.firmware == null) carteMaj.capacite = 0;   // firmware antérieur à la mise à jour sans câble
+  if (!majEnCours) remplirVersions();
 }
 
 function afficherReseaux(liste){
@@ -657,6 +674,7 @@ function recevoir(ligne){
   if (m.erreur) { attente = ""; return erreur("La carte n'a pas compris la commande (" + m.erreur + ")."); }
   if (m.wifi_reseaux) return afficherReseaux(m.wifi_reseaux);   // réponse à la recherche Wi-Fi
   if (m.capteurs_detectes) { attente = ""; return ajouterDetectes(m.capteurs_detectes); }
+  if (m.maj) { attente = ""; return afficherMaj(m); }   // progression de la mise à jour du firmware
   afficherEtatCarte(m);
   if (attente === "admin") for (const id of CHAMPS_ADMIN) delete $(id).dataset.modifie;
   if (attente === "cfg" || attente === "defaut") for (const id of ["nom","inact","veille"]) delete $(id).dataset.modifie;
@@ -751,7 +769,7 @@ function carteSimulee(){
     return {...c, present: c.type !== "hdc1080", valeurs: v};
   });
   let c = {...defaut}, decalage = null;             // decalage nul = heure non réglée
-  const a = {carte: "V3", lora_dispo: true, id_carte: "34B7DA5C1E20", dev_eui: "34B7DAFFFE5C1E20", comm: "aucun", wifi_ssid: "",
+  const a = {carte: "V3", firmware: "0.15.0", maj_capacite: 3342336, lora_dispo: true, id_carte: "34B7DA5C1E20", dev_eui: "34B7DAFFFE5C1E20", comm: "aucun", wifi_ssid: "",
              wifi_mdp_def: false, wifi_etat: "inactif", sb_url: "", sb_table: "caravane_releves",
              sb_cle_def: false, lora_joineui: "0000000000000000", lora_cle_def: false, lora_etat: "clé manquante", releves: {nombre: 37, a_publier: 37, capacite: 1000}, broches: {sda: 41, scl: 42, secteur: 7},
              broches_defaut: {sda: 41, scl: 42, secteur: 7}};
@@ -770,6 +788,20 @@ function carteSimulee(){
         if (m.defaut === true) c = {...defaut, nom: c.nom, journal: c.journal};
         if (m.etalonnage) for (const k in m.etalonnage) if (etal[k]) Object.assign(etal[k], m.etalonnage[k]);
         if (m.capteurs_liste) capts = m.capteurs_liste.map(c => ({...c}));
+        if (m.cmd === "maj") {                       // mise à jour simulée : progression puis « installée »
+          if (!a.wifi_ssid) return recevoir('{"maj":{"etat":"erreur","detail":"aucun réseau Wi-Fi réglé"}}');
+          recevoir(JSON.stringify({maj: {etat: "wifi", detail: a.wifi_ssid}}));
+          let p = 0;
+          const t = setInterval(() => {
+            if (!lien) return clearInterval(t);
+            p += 10;
+            if (p <= 100) return recevoir(JSON.stringify({maj: {etat: "telechargement", pct: p}}));
+            clearInterval(t);
+            a.firmware = m.version;
+            recevoir(JSON.stringify({maj: {etat: "installe", detail: m.version}}));
+          }, 300);
+          return;
+        }
         if (m.cmd === "detecter") return recevoir(JSON.stringify({capteurs_detectes: [{type: "bme280", adr: 0x76}, {type: "bmp280", adr: 0x77}, {type: "ccs811", adr: 0x5A}]}));
         if (m.nom) c.nom = String(m.nom).trim().slice(0, 21);
         if (m.cmd === "effacer_nom") c.nom = "";
@@ -1079,6 +1111,85 @@ $("btnBroches").addEventListener("click", () => {
 $("btnBrochesDefaut").addEventListener("click", () => envoyerBroches({sda: -1, scl: -1, secteur: -1}));
 $("btnRedem").addEventListener("click", () => { note("noteAdmin", "Redémarrage demandé."); envoyer({cmd: "redemarrer"}); });
 
+
+/* ---------- Mise à jour du firmware (versions publiées sur GitHub, voir docs/mise-a-jour.md) ---------- */
+const DEPOT_API = "https://api.github.com/repos/alphulpin/Caravane/releases?per_page=20";
+
+function comparerVersions(a, b){
+  const pa = String(a).replace(/^v/, "").split(".").map(Number), pb = String(b).replace(/^v/, "").split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
+  return 0;
+}
+async function chargerVersions(){
+  try {
+    const r = await fetch(DEPOT_API, {headers: {Accept: "application/vnd.github+json"}});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    versionsPubliees = (await r.json()).filter(x => !x.draft).map(x => ({
+      version: x.tag_name.replace(/^v/, ""), date: (x.published_at || "").slice(0, 10),
+      assets: x.assets.map(a => {
+        // empreinte : champ « digest » de l'API, sinon la ligne « <sha256>  <fichier> » des notes de version
+        let sha = (a.digest || "").startsWith("sha256:") ? a.digest.slice(7) : "";
+        if (!sha) { const m = (x.body || "").match(new RegExp("([0-9a-f]{64})\\s+\\*?" + a.name.replace(/[.]/g, "\\.") + "\\b")); if (m) sha = m[1]; }
+        return {name: a.name, url: a.browser_download_url, taille: a.size, sha256: sha};
+      })
+    })).sort((a, b) => comparerVersions(b.version, a.version));
+  } catch (e) {
+    versionsPubliees = [];
+    note("noteMaj", "Liste des versions inaccessible (" + e.message + ") : le téléphone a-t-il Internet ?", "err");
+  }
+  remplirVersions();
+}
+function remplirVersions(){
+  const sel = $("majVersion");
+  const c = carteMaj;
+  $("majCarte").textContent = c.firmware || "--";
+  sel.innerHTML = "";
+  const ajouter = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); };
+  let possibles = [];
+  if (!c.carte) ajouter("", "Connectez la carte");
+  else if (!c.capacite) ajouter("", "Mise à jour par câble sur cette carte");
+  else if (versionsPubliees === null) ajouter("", "Lecture des versions…");
+  else {
+    const fichier = "CaravaneDemo-" + c.carte + ".bin";
+    possibles = versionsPubliees.filter(v => v.assets.some(a => a.name === fichier && a.sha256));
+    if (!possibles.length) ajouter("", "Aucune version publiée pour cette carte");
+    possibles.forEach((v, i) => ajouter(v.version, v.version + (i === 0 ? " — la plus récente" : "") +
+      (c.firmware && comparerVersions(v.version, c.firmware) === 0 ? " (installée)" : "") + (v.date ? " · " + v.date : "")));
+  }
+  sel.disabled = !possibles.length || majEnCours;
+  $("btnMaj").disabled = !possibles.length || majEnCours || !lien;
+  if (c.carte && !c.capacite) note("noteMaj", "Cette carte n'a pas de place pour une mise à jour sans câble : téléversez depuis l'IDE ou flashez le fichier « complet » (voir docs/mise-a-jour.md).");
+  else if (possibles.length && c.firmware && comparerVersions(possibles[0].version, c.firmware) > 0 && !majEnCours
+           && (!$("noteMaj").textContent || $("noteMaj").textContent.startsWith("Nouvelle version")))
+    note("noteMaj", "Nouvelle version disponible : " + possibles[0].version + ".", "ok");
+}
+function afficherMaj(m){
+  const e = m.maj || {};
+  const textes = {wifi: "Connexion au Wi-Fi « " + (e.detail || "") + " »…", telechargement: "Téléchargement…"};
+  if (e.etat === "telechargement" && e.pct != null) note("noteMaj", "Téléchargement et vérification : " + e.pct + " %");
+  else if (textes[e.etat]) note("noteMaj", textes[e.etat]);
+  else if (e.etat === "installe") {
+    majEnCours = false;
+    note("noteMaj", "Version " + (e.detail || "") + " installée et vérifiée : la carte redémarre. Reconnectez-vous dans quelques secondes.", "ok");
+  } else if (e.etat === "erreur") {
+    majEnCours = false;
+    note("noteMaj", "Mise à jour annulée : " + (e.detail || "erreur") + ". L'ancien firmware reste en place.", "err");
+    remplirVersions();
+  }
+}
+$("btnMaj").addEventListener("click", () => {
+  const v = (versionsPubliees || []).find(x => x.version === $("majVersion").value);
+  const a = v && v.assets.find(x => x.name === "CaravaneDemo-" + carteMaj.carte + ".bin");
+  if (!a) return;
+  const wifi = carteMaj.ssid ? "« " + carteMaj.ssid + " »" : "réglé (aucun pour l'instant !)";
+  if (!confirm("Installer la version " + v.version + " (" + Math.round(a.taille / 1024) + " ko) ?\n\nLa carte va se connecter au Wi-Fi " + wifi +
+               ", télécharger puis vérifier le fichier, et redémarrer. Compter une à deux minutes ; ne pas couper l'alimentation.")) return;
+  majEnCours = true;
+  remplirVersions();
+  note("noteMaj", "Demande envoyée…");
+  envoyer({cmd: "maj", url: a.url, taille: a.taille, sha256: a.sha256, version: v.version}, "maj");
+});
+chargerVersions();
 for (const id of ["nom","inact","veille", ...CHAMPS_ADMIN, ...CHAMPS_ETAL]) $(id).addEventListener("input", () => { $(id).dataset.modifie = "1"; });
 if (!navigator.bluetooth) { $("avisNav").hidden = false; $("btnConn").hidden = true; }
 </script>

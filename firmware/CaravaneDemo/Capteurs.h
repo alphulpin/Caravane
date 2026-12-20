@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Capteurs.h — firmware CaravaneDemo, version 0.12.0 — dernière modification : 2026-12-09
+// Capteurs.h — firmware CaravaneDemo, version 0.16.0 — dernière modification : 2026-12-09
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
