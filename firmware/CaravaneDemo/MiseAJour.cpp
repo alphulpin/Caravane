@@ -4,6 +4,16 @@
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
 #include "MiseAJour.h"
+
+#if !CONFIG_IDF_TARGET_ESP32S3
+// V2 (ESP32, partition « Huge APP ») : pas de mise à jour sans câble. Rien n'est lié, ce qui
+// épargne la mémoire IRAM, déjà presque pleine sur cette carte.
+uint32_t MiseAJour::capacite() { return 0; }
+bool MiseAJour::installer(const String&, uint32_t, const String&, String& erreur, void (*)(uint8_t)) {
+  erreur = "pas de mise à jour sans câble sur cette carte";
+  return false;
+}
+#else
 #include "Config.h"
 #include "Journal.h"
 #include <WiFi.h>
@@ -107,3 +117,4 @@ bool MiseAJour::installer(const String& url, uint32_t taille, const String& sha2
   journalln("Mise à jour : firmware vérifié et installé, redémarrage");
   return true;
 }
+#endif

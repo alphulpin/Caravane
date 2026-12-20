@@ -15,7 +15,7 @@
 // que le fichier reçu est bien celui publié, même si la carte ne vérifie pas le certificat.
 //
 // Il faut une table de partitions avec deux emplacements d'application (V3 et tour : oui ;
-// V2 en « Huge APP » : non, la mise à jour reste au câble).
+// V2 en « Huge APP » : non, la mise à jour reste au câble ; le code n'y est pas compilé).
 #pragma once
 #include <Arduino.h>
 
