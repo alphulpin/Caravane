@@ -16,6 +16,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: firmware
+  cancel-in-progress: true
+
 jobs:
   compiler:
     runs-on: ubuntu-latest
@@ -36,7 +40,12 @@ jobs:
         run: |
           arduino-cli config init --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
-          arduino-cli core install esp32:esp32
+          # Dernière 3.x du cœur ESP32 : la 4.0 a retiré la bibliothèque BLE utilisée par LiaisonBLE
+          V=$(arduino-cli core search esp32:esp32 --all --format json \
+              | jq -r '[.. | objects | select(.id? == "esp32:esp32") | .releases? // {} | keys[]] | .[]' \
+              | grep '^3\.' | sort -V | tail -1)
+          echo "Cœur ESP32 retenu : $V"
+          arduino-cli core install "esp32:esp32@$V"
           arduino-cli lib install "U8g2" "ArduinoJson" "RadioLib@7.8.1" "GxEPD2" "U8g2_for_Adafruit_GFX"
           arduino-cli core list
           arduino-cli lib list
