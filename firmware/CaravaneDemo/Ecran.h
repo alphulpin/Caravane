@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Ecran.h — firmware CaravaneDemo, version 0.16.0 — dernière modification : 2026-12-12
+// Ecran.h — firmware CaravaneDemo, version 0.17.0 — dernière modification : 2026-12-25
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -68,7 +68,11 @@ struct VueTour {
 
 class Ecran {
 public:
-  void demarrer(bool busPartage);  // alimente l'AHT20 et prépare l'e-paper
+  // Prépare l'e-paper ; capteurs : alimente aussi l'AHT20 (et libère la mesure de la batterie).
+  // Réveil de la minute : capteurs = false, seul l'écran est rafraîchi.
+  void demarrer(bool busPartage, bool capteurs = true);
+  void alimenterCapteurs();        // AHT20 alimenté, broches libérées : relevé sans l'écran
+  void couperCapteurs();           // AHT20 coupé dès la mesure faite
   // Coupe l'AHT20 et les périphériques avant la veille ; garderRadio : la radio reste alimentée
   // (écoute de la liaison locale pendant la veille légère)
   void eteindre(bool garderRadio = false);
@@ -82,6 +86,7 @@ public:
 private:
   bool _endormi = false;
   bool _demarre = false;
+  bool _capteurs = false;          // AHT20 alimenté
 };
 
 #else

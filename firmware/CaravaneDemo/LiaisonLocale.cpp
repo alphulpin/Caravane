@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonLocale.cpp — firmware CaravaneDemo, version 0.16.0 — dernière modification : 2026-12-12
+// LiaisonLocale.cpp — firmware CaravaneDemo, version 0.17.0 — dernière modification : 2026-12-25
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -61,6 +61,9 @@ int8_t LiaisonLocale::chercherNom(const String&) const { return -1; }
 bool LiaisonLocale::nommer(uint8_t, const String&) { return false; }
 bool LiaisonLocale::choisirPression(int8_t) { return false; }
 void LiaisonLocale::restaurer() {}
+void LiaisonLocale::radioPrise() {}
+uint32_t LiaisonLocale::ecouteMs() const { return 0; }
+void LiaisonLocale::razEcoute() {}
 
 #else
 
@@ -98,9 +101,19 @@ static uint16_t lu16(const uint8_t* p) { return p[0] | (p[1] << 8); }
 static uint32_t lu32(const uint8_t* p) { return p[0] | (p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 
 static void compterEmission(SX1262* r, size_t n) { Energie::ajouter(I_EMISSION, r->getTimeOnAir(n) / 1000); }
-static uint16_t decalageDe(uint8_t i, uint16_t periode) {   // 5 s, 15 s, 25 s… dans la période
-  uint16_t d = (5 + 10 * i) % periode;
+static uint16_t decalageDe(uint8_t i, uint16_t periode) {   // 5 s, 11 s, 17 s… dans la période
+  uint16_t d = (LOC_PREMIER_S + LOC_ESPACEMENT_S * i) % periode;
   return d ? d : 1;
+}
+
+// Fenêtre d'écoute d'une carte : centrée sur son arrivée apprise ; sinon, avant l'apprentissage,
+// du créneau moins la marge au créneau plus la marge et le temps de réveil de la carte
+static uint32_t debutFenetre(const CarteDistante& c) {
+  return c.ecartConnu ? (uint32_t)((int64_t)c.prochain + lroundf(c.ecart) - c.marge) : c.prochain - c.marge;
+}
+static uint32_t finFenetre(const CarteDistante& c) {
+  return c.ecartConnu ? (uint32_t)((int64_t)c.prochain + lroundf(c.ecart) + c.marge)
+                      : c.prochain + c.marge + LOC_LATENCE_S;
 }
 
 static int aleatoire(void*, unsigned char* sortie, size_t n) { esp_fill_random(sortie, n); return 0; }
@@ -432,7 +445,7 @@ void LiaisonLocale::ecouter() {
   if (!CARTE_TOUR) return;
   if (!_journal.pret() && _journal.demarrer()) restaurer();   // premier appel : LittleFS est monté
   bool avant = _ecoute;
-  _ecoute = false;
+  cumulerEcoute();
   if (!configurerRadio(PUISSANCE)) return;
   SX1262* radio = Lora::radioPrete();
   radio->setPacketReceivedAction(surReception);    // le LoRaWAN remplace cette action : on la remet
@@ -441,12 +454,24 @@ void LiaisonLocale::ecouter() {
   if (e == RADIOLIB_ERR_NONE) {
     if (!avant) journalln("Liaison locale : écoute sur 869,525 MHz");
     _ecoute = true;
+    _ecouteDebutMs = millis();
   } else journalf("Liaison locale : réception impossible (code %d)\n", e);
+}
+
+void LiaisonLocale::cumulerEcoute() {
+  if (_ecoute) _ecouteTotalMs += millis() - _ecouteDebutMs;
+  _ecoute = false;
+}
+void LiaisonLocale::radioPrise() { cumulerEcoute(); }
+uint32_t LiaisonLocale::ecouteMs() const { return _ecouteTotalMs + (_ecoute ? millis() - _ecouteDebutMs : 0); }
+void LiaisonLocale::razEcoute() {
+  _ecouteTotalMs = 0;
+  if (_ecoute) _ecouteDebutMs = millis();
 }
 
 void LiaisonLocale::arreterEcoute() {
   if (!_ecoute) return;
-  _ecoute = false;
+  cumulerEcoute();
   SX1262* radio = Lora::radioPrete();
   if (radio) { radio->standby(); radio->sleep(); }
 }
@@ -641,12 +666,41 @@ void LiaisonLocale::synchroniser(CarteDistante& c, uint32_t heure) {
   c.suivi = Suivi::Synchro;
   c.manques = 0;
   uint16_t p = c.periodeOuDefaut();
-  c.marge = margeBase(p);
+  c.marge = margeDe(c, p);
   if (!heure) c.prochain = 0;
   else if (c.periode && c.decalage) c.prochain = creneauApres(heure + LOC_GARDE_S, p, c.decalage);
   else c.prochain = heure + p;
   if (avant == Suivi::Absente || avant == Suivi::BatterieFaible || avant == Suivi::Recherche || avant == Suivi::Retard)
     journalf("Liaison locale : %s de nouveau synchronisée\n", c.affiche().c_str());
+}
+
+// Demi-fenêtre : 2,5 fois la dispersion apprise, plus 1 s (secondes entières), entre 3 s et la marge
+// de base (11 s pour 15 min)
+uint16_t LiaisonLocale::margeDe(const CarteDistante& c, uint16_t periode) {
+  uint16_t base = margeBase(periode);
+  if (!c.ecartConnu) return base;
+  uint16_t m = (uint16_t)ceilf(2.5f * c.dispersion) + 1;
+  return constrain(m, (uint16_t)LOC_MARGE_MIN_S, base);
+}
+
+// Trame reçue : écart entre son arrivée et le créneau attendu (ramené au créneau le plus proche si
+// la carte en a manqué), moyenne et dispersion glissantes
+void LiaisonLocale::mesurerEcart(CarteDistante& c, uint32_t heure) {
+  if (!heure || !c.prochain || !c.periode || !c.decalage) return;
+  if (c.suivi != Suivi::Synchro && c.suivi != Suivi::Retard) return;
+  int32_t p = c.periode;
+  int32_t d = (int32_t)(heure - c.prochain);
+  d = ((d % p) + p + p / 2) % p - p / 2;
+  if (abs(d) > 30) { c.ecartConnu = false; return; }   // bien loin : on réapprend
+  if (!c.ecartConnu) {
+    c.ecart = d;
+    c.dispersion = 1.0f;
+    c.ecartConnu = true;
+  } else {
+    float err = d - c.ecart;
+    c.ecart += 0.25f * err;
+    c.dispersion += 0.25f * (fabsf(err) - c.dispersion);
+  }
 }
 
 void LiaisonLocale::enregistrerPeriodes() {
@@ -691,6 +745,7 @@ void LiaisonLocale::repondreReleve(const uint8_t* t, size_t n, int16_t rssi, flo
   memcpy(r.voies, c.voies, nb);
   memcpy(r.valeurs, c.valeurs, nb * sizeof(int16_t));
   _journal.ajouter(c.numero(), r);
+  mesurerEcart(c, heure);
   synchroniser(c, heure);
   journalf("Liaison locale : relevé n°%lu de %s (%d dBm, SNR %.1f, %u valeurs%s)\n",
            (unsigned long)c.releve, c.nom().c_str(), rssi, snr, nb, (c.etat & 0x08) ? ", à son créneau" : "");
@@ -737,7 +792,7 @@ void LiaisonLocale::suivre(uint32_t maintenant, bool externe) {
       case Suivi::Synchro:
       case Suivi::Retard:
         if (!c.prochain) { rechercher(c, maintenant, 2UL * p); break; }
-        while (maintenant > c.prochain + c.marge + LOC_LATENCE_S) {   // créneau manqué
+        while (maintenant > finFenetre(c)) {           // créneau manqué
           c.manques++;
           c.marge = (uint16_t)min<uint32_t>(2UL * c.marge, 65535);
           c.prochain += p;
@@ -769,7 +824,7 @@ bool LiaisonLocale::ecouteRequise(uint32_t maintenant) const {
     const CarteDistante& c = _cartes[i];
     if (c.suivi == Suivi::Recherche) return true;
     if ((c.suivi == Suivi::Synchro || c.suivi == Suivi::Retard) && c.prochain &&
-        maintenant + 1 >= c.prochain - c.marge && maintenant <= c.prochain + c.marge + LOC_LATENCE_S) return true;
+        maintenant + 1 >= debutFenetre(c) && maintenant <= finFenetre(c)) return true;
   }
   return false;
 }
@@ -783,7 +838,7 @@ uint32_t LiaisonLocale::secondesAvantChangement(uint32_t maintenant) const {
     const CarteDistante& c = _cartes[i];
     if (c.suivi == Suivi::Recherche && c.finRecherche > maintenant) m = min(m, c.finRecherche - maintenant);
     if ((c.suivi == Suivi::Synchro || c.suivi == Suivi::Retard) && c.prochain) {
-      uint32_t debut = c.prochain - c.marge, fin = c.prochain + c.marge + LOC_LATENCE_S;
+      uint32_t debut = debutFenetre(c), fin = finFenetre(c);
       if (maintenant < debut) m = min(m, debut - maintenant);
       else if (maintenant <= fin) m = min(m, fin - maintenant + 1);
     }

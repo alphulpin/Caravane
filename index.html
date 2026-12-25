@@ -252,6 +252,8 @@ input[type=text]{font-family:var(--sans);font-weight:400}
       <div><dt>Autonomie estimée</dt><dd id="enAuto">--</dd></div>
       <div><dt>Alimentation</dt><dd id="enNiveau">--</dd></div>
       <div id="enRadioL" hidden><dt>Radio de la liaison locale</dt><dd id="enRadio">--</dd></div>
+      <div id="enReveilsL" hidden><dt>Réveils pendant la veille</dt><dd id="enReveils">--</dd></div>
+      <div id="enDeriveL" hidden><dt>Dérive de l'horloge</dt><dd id="enDerive">--</dd></div>
     </dl>
     <p class="note">Estimation d'après le temps passé dans chaque état (courants typiques de la carte) : utile pour comparer des réglages, pas comme mesure exacte.</p>
     <div id="enEcouteZ" class="champ" style="grid-template-columns:1fr" hidden>
@@ -554,7 +556,7 @@ function afficherLocale(m){
     const SUIVI = {synchro: "synchronisée", retard: "en retard", recherche: "recherchée", absente: "absente", batterie_faible: "batterie faible", inconnu: "pas encore suivie"};
     let suivi = c.suivi ? SUIVI[c.suivi] || c.suivi : "";
     if (c.creneau_s != null && c.periode_s) suivi += " · créneau " + c.creneau_s + " s / " + Math.round(c.periode_s / 60) + " min";
-    if (c.prochain_s != null) suivi += " · prochain dans " + (c.prochain_s > 90 ? Math.round(c.prochain_s / 60) + " min" : c.prochain_s + " s") + " (± " + c.marge_s + " s)";
+    if (c.prochain_s != null) suivi += " · prochain dans " + (c.prochain_s > 90 ? Math.round(c.prochain_s / 60) + " min" : c.prochain_s + " s") + " (± " + c.marge_s + " s" + (c.arrivee_s != null ? ", arrive " + fr(c.arrivee_s, 1) + " s après" : "") + ")";
     if (c.dernier_mv) suivi += " · dernier message : " + fr(c.dernier_mv / 1000, 2) + " V";
     if (info) info.textContent = ageTexte(c.age_s) + (c.rssi != null ? " · " + c.rssi + " dBm" : "") + (mesures ? " · " + mesures : "") + (suivi ? " — " + suivi : "");
   });
@@ -581,7 +583,24 @@ function afficherEnergie(m){
   const tour = m.carte === "TOUR";
   $("enRadioL").hidden = !tour;
   $("enEcouteZ").hidden = !tour;
-  if (tour) $("enRadio").textContent = en.radio_ecoute ? "à l'écoute" : "en sommeil (entre deux créneaux)";
+  if (tour) $("enRadio").innerHTML = (en.radio_ecoute ? "à l'écoute" : "en sommeil (entre deux créneaux)")
+    + (en.ecoute_s != null && en.depuis_s ? " <small>allumée " + fr(100 * en.ecoute_s / en.depuis_s, 1) + " % du temps</small>" : "");
+  // Réveils de la tour : nombre, durée moyenne, part du temps éveillé
+  const rv = en.reveils;
+  $("enReveilsL").hidden = !tour || !rv;
+  if (tour && rv) {
+    const noms = {ecran: "écran", releve: "relevés", trame: "trames reçues", fenetre: "fenêtres d'écoute"};
+    let total = 0;
+    const lignes = Object.entries(rv).filter(([, a]) => a[0]).map(([k, a]) => {
+      total += a[1];
+      return (noms[k] || k) + " : " + a[0] + " × " + fr(a[1] / a[0] / 1000, 2) + " s";
+    });
+    const part = en.depuis_s ? " (" + fr(100 * total / 1000 / en.depuis_s, 1) + " % du temps)" : "";
+    $("enReveils").innerHTML = (lignes.length ? lignes.join("<br>") : "aucun réveil compté") + "<br><small>éveillée " + fr(total / 1000 / 60, 1) + " min en tout" + part + "</small>";
+  }
+  $("enDeriveL").hidden = !tour || en.derive_ppm == null;
+  if (tour && en.derive_ppm != null)
+    $("enDerive").innerHTML = en.derive_ppm ? (en.derive_ppm > 0 ? "avance de " : "retard de ") + fr(Math.abs(en.derive_ppm) * 0.0864, 0) + " s par jour <small>corrigée en continu</small>" : "pas encore mesurée <small>(deux mises à l'heure, réseau ou téléphone, à plus de 3 h d'écart)</small>";
   const champs = ["enEcoute", "simActif", "simMah", "simPct"];
   if (champs.some(id => $(id).dataset.modifie || document.activeElement === $(id))) return;
   if (m.ecoute) $("enEcoute").value = m.ecoute;

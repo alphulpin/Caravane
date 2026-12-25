@@ -249,6 +249,21 @@ le nombre de capteurs relayés ; à évaluer quand le premier capteur simple exi
 - Compatibilité : une tour 0.14 ignore la période et n'attribue pas de créneau (décalage 0) ; un
   capteur 0.14 n'annonce pas de période : la tour 0.15 le suit avec une période supposée de 15 min.
 
+## Fenêtres apprises (firmware 0.17.0)
+
+- **Créneaux resserrés** : 5 s, 11 s, 17 s… dans la période (6 s d'écart au lieu de 10) ; une carte
+  0.15 adopte le nouveau décalage au premier accusé, sans mise à jour.
+- **Arrivée apprise** : à chaque trame reçue, la tour mesure l'écart entre son arrivée et le créneau
+  attendu (réveil, mesures et dérive du capteur, ramené au créneau le plus proche), en moyenne et en
+  dispersion glissantes (coefficient 0,25). La fenêtre est alors centrée sur cette arrivée moyenne,
+  de ± (2,5 × dispersion + 1 s), entre 3 s et la marge de base (2 s + 1 % de la période, 11 s pour
+  15 min). Elle se ferme dès la trame reçue ; un créneau manqué la double, comme avant ; un écart de
+  plus de 30 s fait réapprendre.
+- Le client web affiche, pour chaque carte de la tour, la demi-fenêtre et l'arrivée moyenne
+  (« ± 3 s, arrive 1,8 s après »).
+- **Relevé de la tour** juste après la dernière fenêtre du quart d'heure : les cartes et la tour
+  passent ainsi en une seule séquence (écoute, puis mesure et LoRaWAN).
+
 ### Essai sur USB (batterie simulée)
 
 1. Téléverser 0.15.0 sur la tour et sur la V3 ; la tour doit avoir l'heure (téléphone ou LoRaWAN).
@@ -266,6 +281,6 @@ le nombre de capteurs relayés ; à évaluer quand le premier capteur simple exi
 1. Trame locale et signature dans un module commun (`LiaisonLocale.h/.cpp`), clé réseau remise par l'appairage radio.
 2. V3 : émission de la trame relevé avant le LoRaWAN, fenêtre d'accusé, recalage de l'heure.
 3. Tour : réception en écoute continue (sur USB), accusé, journal `/distants.bin`, affichage simple.
-4. Créneaux et automate côté tour (0.15.0) ; compensation de dérive côté capteur (pas nécessaire pour l'instant).
+4. Créneaux et automate côté tour (0.15.0) ; fenêtres apprises, créneaux resserrés (0.17.0) ; compensation de dérive côté capteur (pas nécessaire : il se recale à chaque accusé).
 5. Dernier message (0.15.0), page « état des cartes » (0.14.0) ; réglages joints à l'accusé : à faire.
 6. Appairage radio (capteurs sans Bluetooth).

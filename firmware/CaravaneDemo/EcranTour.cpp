@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// EcranTour.cpp — firmware CaravaneDemo, version 0.16.0 — dernière modification : 2026-12-12
+// EcranTour.cpp — firmware CaravaneDemo, version 0.17.0 — dernière modification : 2026-12-25
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -34,13 +34,27 @@ static const uint8_t BROCHES_VEILLE[] = { BROCHE_VEXT, (uint8_t)BROCHE_VBAT_CTRL
 
 // ---------- Alimentation ----------
 
-void Ecran::demarrer(bool) {
+void Ecran::alimenterCapteurs() {
   for (uint8_t b : BROCHES_VEILLE) gpio_hold_dis((gpio_num_t)b);   // maintenues pendant la veille
   gpio_deep_sleep_hold_dis();
   for (uint8_t b : { BROCHE_CODEC_EN, BROCHE_AMPLI_EN }) { pinMode(b, OUTPUT); digitalWrite(b, LOW); }
+  if (_capteurs) return;
   pinMode(BROCHE_VEXT, OUTPUT);
   digitalWrite(BROCHE_VEXT, VEXT_ACTIF);           // alimente l'AHT20
   delay(50);
+  _capteurs = true;
+}
+
+void Ecran::couperCapteurs() {
+  if (!_capteurs) return;
+  digitalWrite(BROCHE_VEXT, !VEXT_ACTIF);
+  _capteurs = false;
+}
+
+// L'e-paper n'a besoin que de son bus SPI : sans capteurs, aucune broche maintenue n'est touchée
+// (l'AHT20, la mesure de la batterie, l'audio et la radio restent coupés)
+void Ecran::demarrer(bool, bool capteurs) {
+  if (capteurs) alimenterCapteurs();
   SPI.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS);
   epd.epd2.selectSPI(SPI, SPISettings(4000000, MSBFIRST, SPI_MODE0));
   epd.init(0, !epdInitialise, 2, false);           // 0 : pas de diagnostic sur le port série
@@ -60,6 +74,7 @@ void Ecran::eteindre(bool garderRadio) {
   }
   gpio_deep_sleep_hold_en();
   _demarre = false;                                // à redémarrer avant le prochain dessin
+  _capteurs = false;
 }
 
 // ---------- Dessin ----------

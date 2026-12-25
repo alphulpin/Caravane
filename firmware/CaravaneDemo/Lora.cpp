@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.cpp — firmware CaravaneDemo, version 0.16.0 — dernière modification : 2026-12-12
+// Lora.cpp — firmware CaravaneDemo, version 0.17.0 — dernière modification : 2026-12-25
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -234,10 +234,11 @@ bool Lora::envoyer(const uint8_t* donnees, size_t taille, uint8_t port) {
 
 // Heure du réseau (commande MAC DeviceTime, LoRaWAN 1.0.3) : la réponse arrive dans la fenêtre de
 // réception qui suit l'envoi. Une fois par jour au plus (TTN : 10 descendants par jour et par carte),
-// et tout de suite si la carte n'a pas d'heure (coupure de batterie).
+// toutes les 6 h pour la tour (elle affiche l'heure et donne la sienne aux cartes ; chaque réponse
+// mesure aussi la dérive de son horloge), et tout de suite si la carte n'a pas d'heure.
 void Lora::demanderHeure() {
   bool besoin = !Horloge::valide() || !heureReseauLe ||
-                (uint32_t)Horloge::epoch() - heureReseauLe >= 24UL * 3600;
+                (uint32_t)Horloge::epoch() - heureReseauLe >= (CARTE_TOUR ? 6UL : 24UL) * 3600;
   if (!besoin) return;
   if (noeud.sendMacCommandReq(RADIOLIB_LORAWAN_MAC_DEVICE_TIME) == RADIOLIB_ERR_NONE) heureDemandee = true;
 }
@@ -247,7 +248,7 @@ void Lora::lireHeure() {
   uint32_t t = 0;
   uint16_t ms = 0;
   if (noeud.getMacDeviceTimeAns(&t, &ms, true) != RADIOLIB_ERR_NONE) return;
-  if (!Horloge::regler((int64_t)t)) return;
+  if (!Horloge::recaler((int64_t)t)) return;
   heureReseauLe = t;
   journalf("LoRa : heure reçue du réseau (%s)\n", Horloge::iso8601((time_t)t).c_str());
 }

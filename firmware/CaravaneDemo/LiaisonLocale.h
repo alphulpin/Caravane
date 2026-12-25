@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonLocale.h — firmware CaravaneDemo, version 0.16.0 — dernière modification : 2026-12-12
+// LiaisonLocale.h — firmware CaravaneDemo, version 0.17.0 — dernière modification : 2026-12-25
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -15,6 +15,9 @@
 //    à t ≡ décalage (mod période) en heure UTC. La tour suit chaque carte (automate : synchronisée,
 //    retard, recherche, absente, batterie faible) et n'écoute qu'autour des créneaux quand elle est
 //    sur batterie.
+//  - Fenêtres ajustées (0.17.0) : la tour apprend à quel moment chaque carte arrive par rapport à son
+//    créneau (moyenne et dispersion) et n'écoute que quelques secondes autour ; créneaux espacés de
+//    6 s pour que les cartes passent à la suite, en une seule écoute.
 // La V2 n'a pas de radio LoRa : tout y est sans effet.
 #pragma once
 // (Ne pas nommer ce fichier « Locale.h » : sous Windows, il masquerait <locale.h> du système.)
@@ -28,6 +31,9 @@ constexpr uint32_t LOC_FENETRE_APPAIRAGE_MS = 120000;   // tour : écoute des de
 constexpr uint16_t LOC_PERIODE_DEFAUT = 900;               // période supposée d'une carte qui ne l'annonce pas
 constexpr uint8_t  LOC_LATENCE_S = 4;                      // émission après le créneau (réveil, mesures)
 constexpr uint8_t  LOC_GARDE_S = 5;                        // créneau suivant : au moins 5 s après maintenant
+constexpr uint8_t  LOC_PREMIER_S = 5;                      // créneau de la 1re carte dans la période
+constexpr uint8_t  LOC_ESPACEMENT_S = 6;                   // entre les créneaux de deux cartes
+constexpr uint8_t  LOC_MARGE_MIN_S = 3;                    // demi-fenêtre la plus étroite
 
 // Suivi d'une carte par la tour (docs/liaison-locale.md, « Suivi des cartes par la tour »)
 enum class Suivi : uint8_t { Inconnu, Synchro, Retard, Recherche, Absente, BatterieFaible };
@@ -55,6 +61,9 @@ struct CarteDistante {
   Suivi suivi = Suivi::Inconnu;
   uint32_t prochain = 0;            // epoch du prochain créneau attendu
   uint16_t marge = 0;               // demi-largeur de la fenêtre d'écoute (s)
+  bool ecartConnu = false;          // arrivée de la carte apprise
+  float ecart = 0;                  // arrivée moyenne par rapport au créneau (s ; réveil, mesures, dérive)
+  float dispersion = 0;             // écart moyen autour de cette moyenne (s)
   uint8_t manques = 0;              // créneaux manqués d'affilée
   uint32_t finRecherche = 0;        // epoch
   uint32_t derniereRecherche = 0;   // epoch du début de la dernière recherche
@@ -89,7 +98,9 @@ public:
   // ---- Tour ----
   void ecouter();                   // (re)passe en réception continue
   void arreterEcoute();             // radio en sommeil
-  void radioPrise() { _ecoute = false; }   // le LoRaWAN a reconfiguré la radio
+  void radioPrise();                // le LoRaWAN a reconfiguré la radio
+  uint32_t ecouteMs() const;        // temps passé radio à l'écoute (depuis le démarrage ou razEcoute)
+  void razEcoute();
   // Automate de suivi : à appeler à chaque réveil (maintenant = epoch, 0 si heure inconnue) ;
   // externe = alimentation externe (pas de recherche périodique des cartes absentes)
   void suivre(uint32_t maintenant, bool externe);
@@ -131,6 +142,9 @@ private:
   void synchroniser(CarteDistante& c, uint32_t heure);
   void rechercher(CarteDistante& c, uint32_t maintenant, uint32_t duree);
   static uint16_t margeBase(uint16_t periode) { return 2 + periode / 100; }
+  static uint16_t margeDe(const CarteDistante& c, uint16_t periode);   // apprise, sinon de base
+  void mesurerEcart(CarteDistante& c, uint32_t heure);
+  void cumulerEcoute();             // ajoute la durée d'écoute en cours ; _ecoute = false
 
   bool _appairee = false;
   uint8_t _cle[16] = {};
@@ -139,6 +153,7 @@ private:
   uint8_t _sansAccuse = 0;
   uint16_t _decalage = 0;           // capteur : créneau attribué par la tour
   bool _ecoute = false;
+  uint32_t _ecouteDebutMs = 0, _ecouteTotalMs = 0;
   uint32_t _appairageJusqua = 0;    // millis()
   bool _appairageOuvertFlag = false;
   bool _candidat = false;

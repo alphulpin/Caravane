@@ -42,10 +42,12 @@ RockBase NM-EPD-420-BW : ESP32-S3R8 (16 Mo flash, PSRAM octale), e-paper GYE042A
 
 ## Fonctionnement
 
-- Sur batterie : réveil au début de chaque minute, mesure AHT20, rafraîchissement partiel de l'écran, veille **légère** (depuis 0.12.1 ; le bouton USER, GPIO 45, n'est pas une broche RTC et ne peut réveiller qu'une veille légère ; ~0,3 mA en veille, sans redémarrage à chaque minute). Un **relevé** (enregistré en flash et envoyé en LoRa) n'est pris que toutes les `veille_s` secondes (15 min par défaut) ; les autres réveils ne servent qu'à l'écran.
+- Sur batterie : réveil au début de chaque minute pour l'écran **seulement** (heure, dernières valeurs : rafraîchissement partiel ; l'AHT20, la mesure de la batterie et la radio restent coupés), puis veille **légère** (depuis 0.12.1 ; le bouton USER, GPIO 45, n'est pas une broche RTC et ne peut réveiller qu'une veille légère ; sans redémarrage à chaque minute).
+- **Relevé** de la tour (AHT20 alimenté le temps de la mesure, batterie ; enregistré en flash, envoyé en LoRaWAN toutes les `veille_s`) : depuis 0.17.0, juste après l'écoute des cartes du quart d'heure, quand la tour est déjà réveillée et que la radio vient de servir. Sans carte suivie (ou en écoute continue), au réveil de la minute, au plus tard 15 min après le précédent.
 - Rafraîchissement complet au démarrage et à chaque heure pile (efface les traces du partiel).
 - Bouton **USER** ou **BOOT** (ou mise sous tension) : la carte reste éveillée avec le Bluetooth pendant `inactivite_s` (5 min par défaut), puis se rendort. Hors de ces 5 minutes, la carte n'émet pas en Bluetooth : appuyer sur USER avant de se connecter.
-- Heure : l'ESP32-S3 la garde pendant la veille, pas sans alimentation (la carte n'a pas de RTC sauvegardée par pile). Elle est reprise automatiquement : par le **réseau LoRa** (commande DeviceTime, au premier envoi sans heure puis une fois par jour, soit 1 descendant/jour sur les 10 permis par TTN), par le téléphone à chaque connexion Bluetooth, ou par Internet en mode Wi-Fi.
+- Heure : l'ESP32-S3 la garde pendant la veille, pas sans alimentation (la carte n'a pas de RTC sauvegardée par pile). Elle est reprise automatiquement : par le **réseau LoRa** (commande DeviceTime, au premier envoi sans heure puis toutes les 6 h, soit 4 descendants/jour sur les 10 permis par TTN), par le téléphone à chaque connexion Bluetooth, ou par Internet en mode Wi-Fi.
+- Dérive de l'horloge (0.17.0) : en veille, l'heure est tenue par l'oscillateur interne de l'ESP32-S3, qui avançait d'environ 0,3 % sur la tour (≈ 4 min par jour, visible à l'écran et sur les créneaux des cartes). Chaque mise à l'heure par le réseau ou le téléphone, à plus de 3 h de la précédente, mesure l'écart ; la tour le rattrape ensuite seconde par seconde à chaque minute. La dérive mesurée est gardée en flash et affichée dans la section Énergie du client.
 - Historique 24 h : relu dans le journal des relevés (flash), un point par quart d'heure ; il survit donc à une coupure de batterie. Seuls les relevés datés y figurent.
 - Bandeau : nom de la carte, Bluetooth, Wi-Fi, LoRa (« LoRa sans clé » tant que l'AppKey manque), tension et charge de la LiPo (« USB » sans batterie).
 - Radio : le module HT-RA62 (SX1262) est piloté comme celui de la V3 (TCXO 1,8 V) sur son propre bus HSPI, alimenté par GPIO 47 seulement pendant l'envoi. À confirmer sur la carte : si la jonction échoue, vérifier le TCXO du module.
@@ -76,6 +78,10 @@ Réglages par Bluetooth (en attendant leur place dans le client web) :
   radio à l'écoute) et les impulsions (émissions, rafraîchissements de l'écran). Les courants sont des
   ordres de grandeur (`Config.h`, `I_*`) : à corriger après une mesure au multimètre. La section
   Énergie du client web affiche la moyenne sur 1 h, le total et l'autonomie estimée.
+- **Réveils pendant la veille** (0.17.0) : nombre et durée éveillée de chaque sorte de réveil (écran,
+  relevés, trames reçues, ouvertures et fermetures de fenêtres d'écoute) et part du temps passé radio
+  allumée, depuis le démarrage ou la remise à zéro de l'estimation : à comparer avec la consommation
+  mesurée (batterie de 700 mAh vide en ~4,6 jours avec la 0.16, soit ~6 mA en moyenne).
 - **Batterie simulée** : pour essayer le fonctionnement sur batterie avec la tour sur USB. La charge
   d'une batterie fictive diminue de la consommation estimée ; la tension LiPo lue est remplacée
   (bandeau : « Sim. 4,02 V · 85 % »). La charge simulée est gardée en flash tous les quarts d'heure.

@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.16.0 — dernière modification : 2026-12-20
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.17.0 — dernière modification : 2026-12-25
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -105,6 +105,12 @@ constexpr uint32_t TOUR_RELEVE_MAX_S = 15 * 60;
 RTC_DATA_ATTR uint32_t secondesSansReleve = 0;    // depuis le dernier relevé (estimé d'après les veilles)
 RTC_DATA_ATTR uint32_t secondesSansLora = 0;      // depuis le dernier envoi LoRa
 RTC_DATA_ATTR uint32_t dureeVeillePrevue = 0;     // durée de la veille en cours
+// Temps éveillé par sorte de réveil (diagnostic de consommation, page Énergie du téléphone)
+enum Reveil : uint8_t { R_ECRAN, R_RELEVE, R_TRAME, R_FENETRE, R_NB };
+const char* const NOMS_REVEILS[R_NB] = { "ecran", "releve", "trame", "fenetre" };
+struct { uint32_t n[R_NB]; uint32_t ms[R_NB]; } reveils = {};
+// r : un Reveil (uint8_t : l'IDE déclare la fonction en tête du croquis, avant l'énumération)
+void noterReveil(uint8_t r, uint32_t ms) { reveils.n[r]++; reveils.ms[r] += ms; }
 #endif
 
 // ---------- Énergie (Energie.h) ----------
@@ -580,6 +586,10 @@ String etatJson() {
     if (CARTE_TOUR) doc[CLE_ECOUTE] = Reglages::nomEcoute(reglages.ecoute());
 #if CARTE_TOUR
     en["radio_ecoute"] = locale.ecoute();
+    en["ecoute_s"] = locale.ecouteMs() / 1000;       // radio à l'écoute, depuis la remise à zéro
+    JsonObject rv = en["reveils"].to<JsonObject>();  // [nombre, ms éveillée au total]
+    for (uint8_t i = 0; i < R_NB; i++) { JsonArray a = rv[NOMS_REVEILS[i]].to<JsonArray>(); a.add(reveils.n[i]); a.add(reveils.ms[i]); }
+    en["derive_ppm"] = lroundf(Horloge::derivePpm());
 #endif
   }
   ajouterEtalonnage(doc[CLE_ETALONNAGE].to<JsonObject>());
@@ -610,6 +620,7 @@ String etatJson() {
       if (c.prochain && Horloge::valide() && (c.suivi == Suivi::Synchro || c.suivi == Suivi::Retard)) {
         o["prochain_s"] = (int32_t)(c.prochain - (uint32_t)Horloge::epoch());
         o["marge_s"] = c.marge;
+        if (c.ecartConnu) o["arrivee_s"] = roundf(c.ecart * 10) / 10;   // après le créneau, en moyenne
       }
       if (c.dernierMv) o["dernier_mv"] = c.dernierMv;
       if (!c.vue) continue;
@@ -792,7 +803,7 @@ void traiterCommande(const String& ligne) {
       vbatMv = lireVbat();
     }
   }
-  Horloge::regler(doc[CLE_HEURE] | (int64_t)0);
+  Horloge::recaler(doc[CLE_HEURE] | (int64_t)0);   // source sûre : mesure aussi la dérive
 
   bool wifiChange = reglages.definirWifi(doc[CLE_WIFI_SSID] | "", doc[CLE_WIFI_MDP] | "");
   bool commChange = reglages.definirComm(doc[CLE_COMM] | "");
@@ -828,7 +839,13 @@ void traiterCommande(const String& ligne) {
     if (reglages.loraActif()) publierLora();         // quelques secondes si la carte doit d'abord joindre TTN
   }
   else if (cmd == "effacer_nom") reglages.effacerNom();
-  else if (cmd == "energie_raz") Energie::remettre();   // estimateur remis à zéro (la batterie simulée garde sa charge)
+  else if (cmd == "energie_raz") {                   // estimateur remis à zéro (la batterie simulée garde sa charge)
+    Energie::remettre();
+#if CARTE_TOUR
+    reveils = {};
+    locale.razEcoute();
+#endif
+  }
   else if (cmd == "locale_oublier") locale.oublier();   // capteur : clé réseau ; tour : cartes appairées
 #if CARTE_TOUR
   else if (cmd == "locale_chercher") actionUserTour();   // comme un appui long sur USER
@@ -1235,18 +1252,40 @@ static uint32_t secondesJusquaEcran() {
   return d < 5 ? d + p : d;
 }
 
-// Réveil de l'écran : relevé en flash au moins tous les quarts d'heure, LoRa toutes les veille_s,
-// sinon simple mesure pour l'écran ; puis mise à jour de l'écran
+// Relevé de la tour (température, humidité, batterie) en flash au moins tous les quarts d'heure,
+// LoRaWAN toutes les veille_s. Il est fait à la fin de l'écoute des cartes (la radio vient de
+// servir, la tour est déjà réveillée) ; à défaut (aucune carte suivie, écoute continue), au réveil
+// de la minute.
+constexpr uint32_t TOUR_AVANCE_S = 120;   // fin d'écoute : relevé accepté jusqu'à 2 min en avance
+static uint32_t periodeJournal() { return min(reglages.veilleS(), TOUR_RELEVE_MAX_S); }
+static bool releveDu(uint32_t avance) { return secondesSansReleve + avance >= periodeJournal(); }
+// Une fenêtre d'écoute s'ouvre (ou une écoute se termine) dans moins de s secondes
+static bool fenetreProche(uint32_t s) { return locale.secondesAvantChangement(epochOuZero()) <= s; }
+
+// L'AHT20 n'est alimenté que le temps de la mesure ; renvoie la durée éveillée
+static uint32_t releveTour() {
+  uint32_t t0 = millis();
+  ecran.alimenterCapteurs();
+  capteurs.demarrer(reglages.capteursSda(), reglages.capteursScl(), false, &reglages.etalonnage());
+  enregistrerReleve();                               // mesures, batterie ; gardé en flash, même sans réseau
+  ecran.couperCapteurs();
+  if (secondesSansLora + TOUR_AVANCE_S >= reglages.veilleS() && reglages.loraActif()) publierLora();
+  uint32_t ms = millis() - t0;
+  noterReveil(R_RELEVE, ms);
+  return ms;
+}
+
+// Réveil de la minute : l'écran seulement (heure, dernières valeurs), sauf relevé en retard
 static void minuteTour() {
-  uint32_t periodeJournal = min(reglages.veilleS(), TOUR_RELEVE_MAX_S);
-  vbatMv = lireVbat();
-  if (secondesSansReleve + 30 >= periodeJournal) {       // 30 s de marge : la minute est arrondie
-    enregistrerReleve();                             // gardé en flash, même sans réseau
-    if (secondesSansLora + 30 >= reglages.veilleS() && reglages.loraActif()) publierLora();
-  } else {
-    capteurs.lire();
-  }
+  Horloge::corriger();                               // rattrape la dérive de l'horloge
+  uint32_t t0 = millis();
+  uint32_t msReleve = 0;
+  // Pas de fin d'écoute attendue sous 2 min 30 (ou relevé franchement en retard) : relevé maintenant
+  if (releveDu(30) && (!fenetreProche(150) || secondesSansReleve >= periodeJournal() + TOUR_AVANCE_S))
+    msReleve = releveTour();
+  ecran.demarrer(false, false);                      // e-paper seul : AHT20 et radio restent coupés
   rafraichirTour(true);
+  noterReveil(R_ECRAN, millis() - t0 - msReleve);
 }
 
 // Bouton USER de la tour : accepte la carte qui demande l'appairage, sinon ouvre la recherche
@@ -1280,10 +1319,16 @@ void veilleTour() {
   reseau.arreter();
   allumerLed(false);
   uint32_t echeanceEcran = millis() + secondesJusquaEcran() * 1000;   // prochaine mise à jour de l'écran
+  secondesSansReleve = (millis() - dernierReleveMs) / 1000;
+  uint32_t marqueMs = millis();                      // temps écoulé (veille et réveils) compté depuis
+  bool ecoutait = false;
   for (;;) {
     // Radio : écoute continue, ou seulement pendant la fenêtre d'une carte (automate de suivi)
     ajusterEcoute(false);
+    // Fin de l'écoute des cartes (et pas d'autre fenêtre juste après) : relevé de la tour et LoRaWAN
+    if (ecoutait && !locale.ecoute() && releveDu(TOUR_AVANCE_S) && !fenetreProche(20)) releveTour();
     bool ecoute = locale.ecoute();
+    ecoutait = ecoute;
     int32_t resteEcran = (int32_t)(echeanceEcran - millis());
     uint32_t duree = resteEcran > 1000 ? (resteEcran + 500) / 1000 : 1;
     uint32_t changement = locale.secondesAvantChangement(epochOuZero());   // ouverture ou fin de fenêtre
@@ -1305,9 +1350,9 @@ void veilleTour() {
       gpio_wakeup_enable((gpio_num_t)BROCHE_DIO1, GPIO_INTR_HIGH_LEVEL);   // trame reçue
     }
     esp_sleep_enable_gpio_wakeup();
-    uint32_t avant = millis();
     esp_light_sleep_start();
     esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    uint32_t reveilMs = millis();
     // Qui a réveillé ? Lu tout de suite : un appui bref est déjà relâché quelques ms plus tard
     bool trameRecue = ecoute && digitalRead(BROCHE_DIO1) == HIGH;
     bool bootPresse = digitalRead(BROCHE_BOUTON) == LOW;
@@ -1323,7 +1368,8 @@ void veilleTour() {
       gpio_wakeup_disable((gpio_num_t)BROCHE_DIO1);
       locale.reprendre();
     }
-    uint32_t ecouleS = (millis() - avant + 500) / 1000;   // millis() continue pendant la veille légère
+    uint32_t ecouleS = (millis() - marqueMs) / 1000;   // millis() continue pendant la veille légère
+    marqueMs += ecouleS * 1000;                      // (le reste compte au tour suivant)
     secondesSansReleve += ecouleS;
     secondesSansLora += ecouleS;
     // Réveil par GPIO sans trame ni BOOT : c'est USER (même relâché depuis)
@@ -1334,21 +1380,25 @@ void veilleTour() {
       if (ev.length()) {                             // demande d'appairage, carte ajoutée : à l'écran
         evenementTour = ev;
         evenementMs = millis();
-        ecran.demarrer(false);
+        ecran.demarrer(false, false);
         rafraichirTour(true);
       }
+      noterReveil(R_TRAME, millis() - reveilMs);
       continue;
     }
-    if (cause == ESP_SLEEP_WAKEUP_TIMER && (int32_t)(echeanceEcran - millis()) > 1500) continue;   // créneau
+    if (cause == ESP_SLEEP_WAKEUP_TIMER && (int32_t)(echeanceEcran - millis()) > 1500) {   // créneau
+      noterReveil(R_FENETRE, millis() - reveilMs);
+      continue;
+    }
 
-    uint8_t sda = reglages.capteursSda(), scl = reglages.capteursScl();
-    ecran.demarrer(false);                           // réalimente l'AHT20 et réveille l'e-paper
-    capteurs.demarrer(sda, scl, false, &reglages.etalonnage());
     if (cause == ESP_SLEEP_WAKEUP_TIMER) {
       minuteTour();
       echeanceEcran = millis() + secondesJusquaEcran() * 1000;
       continue;
     }
+    uint8_t sda = reglages.capteursSda(), scl = reglages.capteursScl();
+    ecran.demarrer(false);                           // réalimente l'AHT20 et réveille l'e-paper
+    capteurs.demarrer(sda, scl, false, &reglages.etalonnage());
     journalln("Réveil par bouton : Bluetooth");      // USER ou BOOT
     if (userPresse || digitalRead(BROCHE_BOUTON2) == LOW) {
       uint32_t t0 = millis();                        // durée de l'appui : court = page, 3 s = recherche
@@ -1460,6 +1510,12 @@ void setup() {
   if (BROCHE_LED >= 0) pinMode(BROCHE_LED, OUTPUT);
   allumerLed(false);                                 // LED éteinte hors connexion Bluetooth
   reglages.charger();
+#if CARTE_TOUR
+  Horloge::chargerDerive();                          // dérive de l'horloge mesurée auparavant
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  Serial.setTxTimeoutMs(0);                          // sans câble USB, le journal n'attend pas
+#endif
+#endif
   Energie::demarrer();
   if (cause != ESP_SLEEP_WAKEUP_TIMER)              // (après une veille profonde : gardée en RTC)
     Energie::simuler(reglages.batSim(), reglages.batMah(), reglages.batPct());
