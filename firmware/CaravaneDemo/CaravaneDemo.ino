@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.17.0 — dernière modification : 2026-12-25
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-25
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -1261,6 +1261,13 @@ static uint32_t periodeJournal() { return min(reglages.veilleS(), TOUR_RELEVE_MA
 static bool releveDu(uint32_t avance) { return secondesSansReleve + avance >= periodeJournal(); }
 // Une fenêtre d'écoute s'ouvre (ou une écoute se termine) dans moins de s secondes
 static bool fenetreProche(uint32_t s) { return locale.secondesAvantChangement(epochOuZero()) <= s; }
+// Attendre la prochaine fin d'écoute pour le relevé ? Oui si elle arrive avant l'échéance (période
+// plus TOUR_AVANCE_S). Sinon le relevé se fait tout de suite : ainsi, le premier relevé après le
+// démarrage, s'il est décalé, se recale de lui-même sur la fin de l'écoute des cartes.
+static bool attendreEcoute() {
+  uint64_t prochaine = locale.secondesAvantChangement(epochOuZero());   // UINT32_MAX : aucune
+  return secondesSansReleve + prochaine <= periodeJournal() + TOUR_AVANCE_S;
+}
 
 // L'AHT20 n'est alimenté que le temps de la mesure ; renvoie la durée éveillée
 static uint32_t releveTour() {
@@ -1280,9 +1287,8 @@ static void minuteTour() {
   Horloge::corriger();                               // rattrape la dérive de l'horloge
   uint32_t t0 = millis();
   uint32_t msReleve = 0;
-  // Pas de fin d'écoute attendue sous 2 min 30 (ou relevé franchement en retard) : relevé maintenant
-  if (releveDu(30) && (!fenetreProche(150) || secondesSansReleve >= periodeJournal() + TOUR_AVANCE_S))
-    msReleve = releveTour();
+  // Relevé dû et pas d'écoute des cartes avant l'échéance : relevé maintenant
+  if (releveDu(30) && !attendreEcoute()) msReleve = releveTour();
   ecran.demarrer(false, false);                      // e-paper seul : AHT20 et radio restent coupés
   rafraichirTour(true);
   noterReveil(R_ECRAN, millis() - t0 - msReleve);
@@ -1325,8 +1331,9 @@ void veilleTour() {
   for (;;) {
     // Radio : écoute continue, ou seulement pendant la fenêtre d'une carte (automate de suivi)
     ajusterEcoute(false);
-    // Fin de l'écoute des cartes (et pas d'autre fenêtre juste après) : relevé de la tour et LoRaWAN
-    if (ecoutait && !locale.ecoute() && releveDu(TOUR_AVANCE_S) && !fenetreProche(20)) releveTour();
+    // Fin de l'écoute des cartes (et pas d'autre fenêtre juste après) : relevé de la tour et LoRaWAN,
+    // s'il est dû ou si la prochaine écoute arriverait trop tard
+    if (ecoutait && !locale.ecoute() && !fenetreProche(20) && (releveDu(TOUR_AVANCE_S) || !attendreEcoute())) releveTour();
     bool ecoute = locale.ecoute();
     ecoutait = ecoute;
     int32_t resteEcran = (int32_t)(echeanceEcran - millis());

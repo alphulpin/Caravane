@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// MiseAJour.cpp — firmware CaravaneDemo, version 0.17.0 — dernière modification : 2026-12-20
+// MiseAJour.cpp — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-20
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====

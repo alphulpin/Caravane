@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonLocale.h — firmware CaravaneDemo, version 0.17.0 — dernière modification : 2026-12-25
+// LiaisonLocale.h — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-25
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
