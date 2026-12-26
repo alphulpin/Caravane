@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.18.1 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -918,6 +918,22 @@ static void remplirHistorique(const Releve* t, size_t n, uint32_t maintenant, ui
   }
 }
 
+// Dernière valeur de la grandeur g parmi les relevés de la tour (le plus récent daté), NAN sinon
+static float derniereValeur(const Releve* t, size_t n, uint8_t g) {
+  float v = NAN;
+  uint32_t quand = 0;
+  for (size_t i = 0; i < n; i++) {
+    const Releve& r = t[i];
+    if (!r.horodatage || r.horodatage < quand) continue;
+    for (uint8_t k = 0; k < r.nb && k < RELEVE_VOIES_MAX; k++)
+      if (!(r.voies[k] & 0x80) && grandeurDeVoie(r.voies[k]) == g) {
+        v = r.valeurs[k] / echelleGrandeur(g);
+        quand = r.horodatage;
+      }
+  }
+  return v;
+}
+
 static bool aDesDonnees(const Historique& h) {
   for (uint8_t i = 0; i < VUE_POINTS; i++) if (h.v[i] != VUE_VIDE) return true;
   return false;
@@ -1038,6 +1054,10 @@ void remplirVueTour(VueTour& v) {
     v.temp = capteurs.principale(G_TEMP);
     v.hum  = capteurs.principale(G_HUM);
     size_t n = releves.recents(tamponVue, 192);
+    // Réveil de veille profonde : le capteur n'a pas été lu depuis le redémarrage (il ne l'est qu'au
+    // relevé) ; on affiche alors le dernier relevé enregistré en flash
+    if (isnan(v.temp)) v.temp = derniereValeur(tamponVue, n, G_TEMP);
+    if (isnan(v.hum))  v.hum  = derniereValeur(tamponVue, n, G_HUM);
     uint32_t maintenant = maintenantVue();
     // Heure perdue (coupure) : l'historique en flash reste affiché, calé sur le dernier relevé daté
     if (!maintenant) for (size_t i = 0; i < n; i++) maintenant = max(maintenant, tamponVue[i].horodatage);

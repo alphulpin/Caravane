@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Config.h — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
+// Config.h — firmware CaravaneDemo, version 0.18.1 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -118,7 +118,7 @@ constexpr int8_t BROCHE_BOUTON2 = -1;
 #define NOM_DEFAUT "Hello world"          // affiché tant que la carte n'a pas de nom
 #define SB_TABLE_DEFAUT "caravane_releves"
 #define SB_TABLE_CONFIG "caravane_config"   // configuration publiée au démarrage, à chaque changement et chaque jour
-#define FIRMWARE_VERSION "0.18.0"
+#define FIRMWARE_VERSION "0.18.1"
 // Mise à jour sans câble : seuls les fichiers publiés dans les versions du dépôt sont acceptés
 #define MAJ_URL_PREFIXE "https://github.com/alphulpin/Caravane/releases/download/"
 constexpr uint32_t CONFIG_PERIODE_S = 24UL * 3600;  // battement de cœur de la configuration

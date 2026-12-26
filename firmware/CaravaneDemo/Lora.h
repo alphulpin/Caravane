@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.h — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
+// Lora.h — firmware CaravaneDemo, version 0.18.1 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
