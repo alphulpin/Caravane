@@ -22,8 +22,8 @@ RockBase NM-EPD-420-BW : ESP32-S3R8 (16 Mo flash, PSRAM octale), e-paper GYE042A
 | LoRa NSS / RST / BUSY / DIO1 | 8 / 12 / 13 / 14 | bus HSPI (SCK 9, MOSI 10, MISO 11), partagé avec la SD (CS 7) |
 | Alimentation LoRa | 47 | HIGH = allumée |
 | Codec / ampli audio | 44 / 41 | HIGH = allumés (éteints par la tour) |
-| Bouton BOOT | 0 | actif bas, réveille la carte |
-| Bouton USER | 45 | actif bas, ne peut pas réveiller la carte |
+| Bouton BOOT | 0 | actif bas, réveille la carte (veille légère et profonde) |
+| Bouton USER | 45 | actif bas, pas une broche RTC : réveille la veille légère seulement |
 
 ## Compilation
 
@@ -42,10 +42,13 @@ RockBase NM-EPD-420-BW : ESP32-S3R8 (16 Mo flash, PSRAM octale), e-paper GYE042A
 
 ## Fonctionnement
 
-- Sur batterie : réveil au début de chaque minute pour l'écran **seulement** (heure, dernières valeurs : rafraîchissement partiel ; l'AHT20, la mesure de la batterie et la radio restent coupés), puis veille **légère** (depuis 0.12.1 ; le bouton USER, GPIO 45, n'est pas une broche RTC et ne peut réveiller qu'une veille légère ; sans redémarrage à chaque minute).
+- Sur batterie : réveil au début de chaque minute pour l'écran **seulement** (heure, dernières valeurs : rafraîchissement partiel ; l'AHT20, la mesure de la batterie et la radio restent coupés).
+- **Veille profonde** entre deux réveils (0.18.0) : la veille légère (0.12.1 à 0.17) coûtait à elle seule l'essentiel de la consommation (~6 mA en moyenne ; 0.17 n'avait gagné que 7 %). La puce redémarre à chaque réveil (~0,3 s) ; ce qui doit durer est gardé en mémoire RTC : suivi et fenêtres apprises des cartes, dernières valeurs, session et dernier envoi LoRaWAN, compteurs, dérive de l'horloge, minute de l'écran (le rafraîchissement reste partiel). La veille reste **légère** pendant l'écoute des cartes (la radio reste allumée et une trame reçue réveille la tour), sans heure, pendant un appairage, sur une autre page que l'accueil ou avec un message affiché. Réveil pour une fenêtre d'écoute : 1 s plus tôt, pour le redémarrage.
+- En veille profonde, seul **BOOT** réveille la tour (USER n'est pas une broche RTC) : appuyer sur BOOT pour le Bluetooth, puis USER pour les pages. Ce réveil n'est pas un démarrage : ni relevé, ni configuration publiée.
+- Téléversement par USB : le port USB de l'ESP32-S3 disparaît pendant la veille profonde. Appuyer sur BOOT juste avant (la tour reste alors éveillée 5 min), ou téléverser par OTA.
 - **Relevé** de la tour (AHT20 alimenté le temps de la mesure, batterie ; enregistré en flash, envoyé en LoRaWAN toutes les `veille_s`) : depuis 0.17.0, juste après l'écoute des cartes du quart d'heure, quand la tour est déjà réveillée et que la radio vient de servir. Sans carte suivie (ou en écoute continue), au réveil de la minute, au plus tard 15 min après le précédent.
-- Rafraîchissement complet au démarrage et à chaque heure pile (efface les traces du partiel).
-- Bouton **USER** ou **BOOT** (ou mise sous tension) : la carte reste éveillée avec le Bluetooth pendant `inactivite_s` (5 min par défaut), puis se rendort. Hors de ces 5 minutes, la carte n'émet pas en Bluetooth : appuyer sur USER avant de se connecter.
+- Rafraîchissement complet à la mise sous tension et à chaque heure pile (efface les traces du partiel).
+- Bouton **BOOT** (ou **USER** si la tour est en veille légère, ou mise sous tension) : la carte reste éveillée avec le Bluetooth pendant `inactivite_s` (5 min par défaut), puis se rendort. Hors de ces 5 minutes, la carte n'émet pas en Bluetooth : appuyer sur BOOT avant de se connecter.
 - Heure : l'ESP32-S3 la garde pendant la veille, pas sans alimentation (la carte n'a pas de RTC sauvegardée par pile). Elle est reprise automatiquement : par le **réseau LoRa** (commande DeviceTime, au premier envoi sans heure puis toutes les 6 h, soit 4 descendants/jour sur les 10 permis par TTN), par le téléphone à chaque connexion Bluetooth, ou par Internet en mode Wi-Fi.
 - Dérive de l'horloge (0.17.0) : en veille, l'heure est tenue par l'oscillateur interne de l'ESP32-S3, qui avançait d'environ 0,3 % sur la tour (≈ 4 min par jour, visible à l'écran et sur les créneaux des cartes). Chaque mise à l'heure par le réseau ou le téléphone, à plus de 3 h de la précédente, mesure l'écart ; la tour le rattrape ensuite seconde par seconde à chaque minute. La dérive mesurée est gardée en flash et affichée dans la section Énergie du client.
 - Historique 24 h : relu dans le journal des relevés (flash), un point par quart d'heure ; il survit donc à une coupure de batterie. Seuls les relevés datés y figurent.
@@ -74,7 +77,7 @@ Réglages par Bluetooth (en attendant leur place dans le client web) :
 
 ## Énergie et batterie simulée (0.15.0)
 
-- **Estimateur** : la carte compte le temps passé dans chaque état (actif, Bluetooth, veille légère,
+- **Estimateur** : la carte compte le temps passé dans chaque état (actif, Bluetooth, veille légère ou profonde,
   radio à l'écoute) et les impulsions (émissions, rafraîchissements de l'écran). Les courants sont des
   ordres de grandeur (`Config.h`, `I_*`) : à corriger après une mesure au multimètre. La section
   Énergie du client web affiche la moyenne sur 1 h, le total et l'autonomie estimée.

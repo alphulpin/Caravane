@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.h — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-12
+// Lora.h — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -21,7 +21,8 @@ class SX1262;                   // RadioLib
 struct EtatLora {
   bool connecte = false;        // session LoRaWAN active
   int16_t code = 0;             // dernier code RadioLib (0 = OK)
-  uint32_t quandMs = 0;         // millis() du dernier envoi tenté (0 = jamais)
+  uint32_t quandMs = 0;         // millis() du dernier envoi tenté (0 = jamais, ou avant le démarrage)
+  uint32_t quandEpoch = 0;      // epoch du même envoi (0 si heure inconnue) : survit à la veille profonde
   uint32_t toaMs = 0;           // temps d'antenne du dernier envoi
   uint32_t trames = 0;          // compteur de trames montantes (FCntUp)
   int16_t rssi = 0;             // signal reçu de la passerelle (s'il y a eu une réponse)
@@ -42,6 +43,9 @@ public:
   size_t chargeMax();
   // À appeler juste avant la veille profonde (copie la session en mémoire RTC)
   void sauverSession();
+  // Tour : état du dernier envoi copié en mémoire RTC avant la veille profonde, repris au réveil
+  void sauverEtat();
+  void reprendreEtat();
   // Oublie la session ; avec aussiNonces, oublie aussi les nonces (nouvelle clé : la carte repart
   // de zéro, il faut alors aussi réinitialiser les nonces de l'appareil dans TTN)
   void oublier(bool aussiNonces);

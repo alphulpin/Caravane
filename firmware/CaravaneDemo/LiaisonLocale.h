@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonLocale.h — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-25
+// LiaisonLocale.h — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -101,6 +101,10 @@ public:
   void radioPrise();                // le LoRaWAN a reconfiguré la radio
   uint32_t ecouteMs() const;        // temps passé radio à l'écoute (depuis le démarrage ou razEcoute)
   void razEcoute();
+  // Tour, veille profonde : cartes (automate, fenêtres apprises, dernières valeurs) et temps
+  // d'écoute copiés en mémoire RTC, repris au réveil si la liste des cartes n'a pas changé
+  void sauverEnRtc();
+  bool reprendreDeRtc();
   // Automate de suivi : à appeler à chaque réveil (maintenant = epoch, 0 si heure inconnue) ;
   // externe = alimentation externe (pas de recherche périodique des cartes absentes)
   void suivre(uint32_t maintenant, bool externe);
@@ -165,5 +169,6 @@ private:
   JournalDistant _journal;          // tour : relevés reçus, en flash
   int8_t _pression = -1;
   void restaurer();                 // tour : dernières valeurs de chaque carte, relues du journal
+  bool _depuisRtc = false;          // cartes reprises de la mémoire RTC : rien à relire
   uint8_t _nb = 0;
 };

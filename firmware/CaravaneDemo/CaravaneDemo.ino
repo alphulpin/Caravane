@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// CaravaneDemo.ino — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-25
+// CaravaneDemo.ino — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -82,8 +82,8 @@ RTC_DATA_ATTR bool dernierEnvoye = false;   // dernier message (batterie faible)
 
 String idCarte;                   // n° de série (adresse MAC), ex. "34B7DA5C1E20"
 String devEui;                    // identifiant LoRaWAN (V3)
-uint16_t vbatMv = 0;              // dernière tension LiPo lue (V3, tour), ou simulée
-bool lipoReelle = false;          // une LiPo est branchée (tension plausible)
+RTC_DATA_ATTR uint16_t vbatMv = 0;   // dernière tension LiPo lue (V3, tour), ou simulée ; gardée en veille profonde
+RTC_DATA_ATTR bool lipoReelle = false;   // une LiPo est branchée (tension plausible)
 bool surSecteur = false;          // contact sec du relais 230 V fermé
 bool redemarrageRequis = false;   // broches modifiées : prises en compte au prochain démarrage
 uint8_t brocheSecteur = DEFAUT_SECTEUR;
@@ -104,11 +104,24 @@ void allumerLed(bool allumee) { if (BROCHE_LED >= 0) digitalWrite(BROCHE_LED, al
 constexpr uint32_t TOUR_RELEVE_MAX_S = 15 * 60;
 RTC_DATA_ATTR uint32_t secondesSansReleve = 0;    // depuis le dernier relevé (estimé d'après les veilles)
 RTC_DATA_ATTR uint32_t secondesSansLora = 0;      // depuis le dernier envoi LoRa
-RTC_DATA_ATTR uint32_t dureeVeillePrevue = 0;     // durée de la veille en cours
+// Ces deux compteurs sont à jour jusqu'à millis() = compteMs ; rattraperCompteurs() ajoute le temps
+// écoulé depuis (avant de les lire ou de les remettre à zéro)
+uint32_t compteMs = 0;
+void rattraperCompteurs() {
+  uint32_t s = (millis() - compteMs) / 1000;
+  compteMs += s * 1000;                              // (le reste compte la fois suivante)
+  secondesSansReleve += s;
+  secondesSansLora += s;
+}
+// Veille profonde entre deux réveils : pourquoi et quand la tour s'est endormie
+RTC_DATA_ATTR uint8_t raisonReveil = 0;           // R_ECRAN (minute) ou R_FENETRE (écoute d'une carte)
+RTC_DATA_ATTR int64_t endormiMs = 0;              // heure de l'endormissement (epoch, ms)
+int64_t epochMs() { timeval tv; gettimeofday(&tv, nullptr); return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000; }
 // Temps éveillé par sorte de réveil (diagnostic de consommation, page Énergie du téléphone)
 enum Reveil : uint8_t { R_ECRAN, R_RELEVE, R_TRAME, R_FENETRE, R_NB };
 const char* const NOMS_REVEILS[R_NB] = { "ecran", "releve", "trame", "fenetre" };
-struct { uint32_t n[R_NB]; uint32_t ms[R_NB]; } reveils = {};
+struct CompteReveils { uint32_t n[R_NB]; uint32_t ms[R_NB]; };
+RTC_DATA_ATTR CompteReveils reveils = {};         // gardés pendant la veille profonde
 // r : un Reveil (uint8_t : l'IDE déclare la fonction en tête du croquis, avant l'énumération)
 void noterReveil(uint8_t r, uint32_t ms) { reveils.n[r]++; reveils.ms[r] += ms; }
 #endif
@@ -217,6 +230,7 @@ void enregistrerReleve(bool versTour = false) {
   bool ok = releves.ajouter(r, &index);
   dernierReleveMs = millis();
 #if CARTE_TOUR
+  rattraperCompteurs();
   secondesSansReleve = 0;
 #endif
   if (ok && !r.horodatage && nbSansHeure < 16) sansHeure[nbSansHeure++] = { index, dernierReleveMs };
@@ -332,8 +346,16 @@ size_t ajouterConfigLora(uint8_t* t);
 void configLoraEnvoyee();
 
 
+// Âge du dernier envoi LoRa tenté (s), UINT32_MAX si aucun ; d'après l'heure s'il précède le démarrage
+uint32_t ageLora(const EtatLora& l) {
+  if (l.quandMs) return (millis() - l.quandMs) / 1000;
+  if (l.quandEpoch && Horloge::valide()) return (uint32_t)Horloge::epoch() - l.quandEpoch;
+  return UINT32_MAX;
+}
+
 void publierLora() {
 #if CARTE_TOUR
+  rattraperCompteurs();
   secondesSansLora = 0;
   struct Reecoute { ~Reecoute() { locale.radioPrise(); ajusterEcoute(false); } } reecoute;   // le LoRaWAN a pris la radio
   if (niveauEnergie() == Niveau::Critique) return;   // batterie presque vide : plus de LoRaWAN
@@ -646,12 +668,12 @@ String etatJson() {
   if (CARTE_LORA) {
     doc[CLE_LORA_JOINEUI] = reglages.loraJoinEui();
     doc["lora_cle_def"]   = reglages.loraPret();
-    doc["lora_etat"]      = lora.texteEtat();
+    doc["lora_etat"]      = reglages.loraPret() ? lora.texteEtat() : String("clé manquante");
     const EtatLora& l = lora.etat();
-    if (l.quandMs) {
+    if (ageLora(l) != UINT32_MAX) {
       JsonObject le = doc["lora_dernier"].to<JsonObject>();
       le["code"]   = l.code;
-      le["age_s"]  = (millis() - l.quandMs) / 1000;
+      le["age_s"]  = ageLora(l);
       le["toa_ms"] = l.toaMs;
       le["trames"] = l.trames;
       if (l.rssi) { le["rssi"] = l.rssi; le["snr"] = l.snr; }
@@ -1055,7 +1077,7 @@ void remplirVueTour(VueTour& v) {
     t.signalTxt = el.rssi ? String(el.rssi) : String("—");
     t.suivi = el.connecte ? "LoRaWAN" : "hors TTN";
     t.alerte = !el.connecte && reglages.loraActif();
-    t.dernier = el.quandMs ? ageTexte((millis() - el.quandMs) / 1000) : String("—");
+    t.dernier = ageLora(el) != UINT32_MAX ? ageTexte(ageLora(el)) : String("—");
     for (uint8_t i = 0; i < locale.nbCartes() && v.nbLignes < 6; i++) {
       const CarteDistante& c = locale.carte(i);
       LigneEtat& l = v.lignes[v.nbLignes++];
@@ -1102,9 +1124,9 @@ void pageSuivante(bool dessiner) {
 }
 
 // Redessine l'écran quand la minute change (rafraîchissement complet au premier dessin de chaque
-// démarrage et à chaque heure pile, partiel sinon)
+// démarrage, hors réveil de veille profonde, et à chaque heure pile ; partiel sinon)
+RTC_DATA_ATTR int32_t derniereMinute = -1;
 void rafraichirTour(bool forcer) {
-  static int32_t derniereMinute = -1;
   int32_t minute = Horloge::valide() ? (int32_t)(Horloge::epoch() / 60) : (int32_t)(millis() / 60000);
   if (!forcer && minute == derniereMinute) return;
   bool complet = derniereMinute < 0 ||
@@ -1211,29 +1233,31 @@ void entrerEnVeille() {
 }
 
 // Réveil par la minuterie sur batterie : relevé, enregistrement, envoi LoRa, et on se rendort.
-// Tour : réveil chaque minute ; mise à jour de l'écran, et relevé seulement toutes les veille_s s.
 void cycleRapide(uint8_t sda, uint8_t scl, bool busPartage) {
 #if CARTE_TOUR
-  ecran.demarrer(busPartage);                        // alimente l'AHT20 et prépare l'e-paper
+  // Tour, réveil de veille profonde : l'écran (minute) ou l'ouverture d'une fenêtre d'écoute ; l'AHT20
+  // et la radio restent coupés. Puis retour en veille ; revient seulement sur appui d'un bouton.
+  batterie.demarrer();
+  releves.demarrer();
+  enCycleRapide = true;
+  uint32_t demarrageMs = millis();                   // redémarrage compté avec le réveil
+  if (raisonReveil == R_ECRAN) { minuteTour(); reveils.ms[R_ECRAN] += demarrageMs; }
+  else noterReveil(R_FENETRE, demarrageMs);
+  veilleTour();
+  return;
 #else
   pinMode(BROCHE_VEXT, OUTPUT);
   digitalWrite(BROCHE_VEXT, VEXT_ACTIF);             // alimente les capteurs (l'écran reste éteint)
   delay(50);
-#endif
   capteurs.demarrer(sda, scl, busPartage, &reglages.etalonnage());
   batterie.demarrer();
   releves.demarrer();
   enCycleRapide = true;
   vbatMv = lireVbat();
-#if CARTE_TOUR
-  secondesSansReleve += dureeVeillePrevue;           // (réveil d'une ancienne veille profonde)
-  secondesSansLora += dureeVeillePrevue;
-  minuteTour();
-#else
   enregistrerReleve(true);                           // réveil au créneau : vers la tour aussi
   if (reglages.loraActif()) publierLora();
-#endif
   entrerEnVeille();
+#endif
 }
 
 #if CARTE_TOUR
@@ -1316,17 +1340,44 @@ void appuiCourtTour(bool dessiner) {
   else pageSuivante(dessiner);
 }
 
-// Veille de la tour. Veille LÉGÈRE plutôt que profonde : le bouton USER (GPIO 45) n'est pas une
-// broche RTC et ne pourrait pas réveiller une veille profonde. La mémoire est gardée, chaque minute
-// coûte donc moins (pas de redémarrage) ; la consommation en veille est un peu plus forte (~0,3 mA).
-// Revient (vers loop(), Bluetooth allumé) sur appui de USER ou de BOOT.
+// Veille profonde possible ? Pas pendant l'écoute des cartes (la radio reste allumée : veille
+// légère), ni sans heure (le temps passé endormi se mesure à l'horloge), ni pendant un appairage, ni
+// sur une autre page que l'accueil ou avec un message affiché : USER, qui sert alors, n'est pas une
+// broche RTC et ne réveille pas une veille profonde.
+static bool profondePossible(uint32_t duree) {
+  String nom;
+  return duree >= 3 && Horloge::valide() && !locale.ecoute() && !locale.appairageOuvert() &&
+         !locale.candidat(nom) && (pageTour == 0 || millis() - dernierAppuiMs > RETOUR_ACCUEIL_MS) &&
+         !(evenementTour.length() && millis() - evenementMs < LOC_FENETRE_APPAIRAGE_MS);
+}
+
+// Veille profonde jusqu'au prochain réveil (raison : R_ECRAN ou R_FENETRE) ; BOOT réveille aussi.
+// Au réveil, la puce redémarre : setup(), puis cycleRapide() (minuterie) ou loop() (BOOT).
+static void dormirProfond(uint32_t duree, uint8_t raison) {
+  raisonReveil = raison;
+  locale.sauverEnRtc();                              // cartes, fenêtres apprises
+  lora.sauverEtat();                                 // dernier envoi LoRaWAN (la session est déjà copiée)
+  Energie::veilleProfonde(duree, I_VEILLE_PROFONDE);
+  journalf("Veille profonde pour %lu s%s\n", (unsigned long)duree, raison == R_FENETRE ? " (créneau)" : "");
+  Serial.flush();
+  esp_sleep_enable_timer_wakeup((uint64_t)duree * 1000000ULL);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)BROCHE_BOUTON, 0);   // BOOT
+  rtc_gpio_pullup_en((gpio_num_t)BROCHE_BOUTON);
+  rtc_gpio_pulldown_dis((gpio_num_t)BROCHE_BOUTON);
+  endormiMs = epochMs();
+  esp_deep_sleep_start();
+}
+
+// Veille de la tour. Profonde entre deux réveils quand c'est possible (voir profondePossible) :
+// ~0,06 mA au lieu de ~0,6 mA, au prix d'un redémarrage à chaque réveil (~0,3 s). Légère sinon : la
+// mémoire est gardée et la radio peut rester à l'écoute (réveil par trame reçue).
+// Revient (vers loop(), Bluetooth allumé) sur appui de USER (veille légère seulement) ou de BOOT.
 void veilleTour() {
   ble.arreter();
   reseau.arreter();
   allumerLed(false);
   uint32_t echeanceEcran = millis() + secondesJusquaEcran() * 1000;   // prochaine mise à jour de l'écran
-  secondesSansReleve = (millis() - dernierReleveMs) / 1000;
-  uint32_t marqueMs = millis();                      // temps écoulé (veille et réveils) compté depuis
+  rattraperCompteurs();
   bool ecoutait = false;
   for (;;) {
     // Radio : écoute continue, ou seulement pendant la fenêtre d'une carte (automate de suivi)
@@ -1341,12 +1392,15 @@ void veilleTour() {
     uint32_t changement = locale.secondesAvantChangement(epochOuZero());   // ouverture ou fin de fenêtre
     bool parCreneau = changement < duree;
     if (parCreneau) duree = max<uint32_t>(changement, 1);
-    journalf("Veille légère pour %lu s%s%s\n", (unsigned long)duree, ecoute ? " (radio à l'écoute)" : "",
+    bool profonde = !ecoute && profondePossible(duree);
+    if (profonde && parCreneau && duree >= 4) duree--;   // le redémarrage prend ~0,3 s : réveil 1 s plus tôt
+    if (!profonde) journalf("Veille légère pour %lu s%s%s\n", (unsigned long)duree, ecoute ? " (radio à l'écoute)" : "",
              parCreneau ? " (créneau)" : "");
     Serial.flush();
     lora.sauverSession();
     if (!ecoute) lora.couper();                      // radio coupée : réinitialisée au prochain envoi
     ecran.eteindre(ecoute);                          // AHT20 et audio coupés (radio aussi sans écoute)
+    if (profonde) dormirProfond(duree, parCreneau ? R_FENETRE : R_ECRAN);   // ne revient pas
     Energie::courant(courantActuel(true));
     esp_sleep_enable_timer_wakeup((uint64_t)duree * 1000000ULL);
     gpio_wakeup_enable((gpio_num_t)BROCHE_BOUTON, GPIO_INTR_LOW_LEVEL);
@@ -1375,10 +1429,7 @@ void veilleTour() {
       gpio_wakeup_disable((gpio_num_t)BROCHE_DIO1);
       locale.reprendre();
     }
-    uint32_t ecouleS = (millis() - marqueMs) / 1000;   // millis() continue pendant la veille légère
-    marqueMs += ecouleS * 1000;                      // (le reste compte au tour suivant)
-    secondesSansReleve += ecouleS;
-    secondesSansLora += ecouleS;
+    rattraperCompteurs();                            // millis() continue pendant la veille légère
     // Réveil par GPIO sans trame ni BOOT : c'est USER (même relâché depuis)
     bool userPresse = cause == ESP_SLEEP_WAKEUP_GPIO && !trameRecue && !bootPresse;
     if (trameRecue && !bootPresse && digitalRead(BROCHE_BOUTON2) != LOW) {   // trame de la liaison locale
@@ -1509,6 +1560,10 @@ void setup() {
   devEui = Identite::devEui();
   esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
 
+#if CARTE_TOUR
+  bool reveilProfond = esp_reset_reason() == ESP_RST_DEEPSLEEP;
+  if (reveilProfond) rtc_gpio_deinit((gpio_num_t)BROCHE_BOUTON);   // BOOT : broche RTC pendant la veille
+#endif
   pinMode(BROCHE_BOUTON, INPUT_PULLUP);
   if (BROCHE_BOUTON2 >= 0) pinMode(BROCHE_BOUTON2, INPUT_PULLUP);
 #if CARTE_TOUR
@@ -1524,9 +1579,20 @@ void setup() {
 #endif
 #endif
   Energie::demarrer();
-  if (cause != ESP_SLEEP_WAKEUP_TIMER)              // (après une veille profonde : gardée en RTC)
+  if (cause != ESP_SLEEP_WAKEUP_TIMER && !(CARTE_TOUR && esp_reset_reason() == ESP_RST_DEEPSLEEP))   // (après une veille profonde : gardée en RTC)
     Energie::simuler(reglages.batSim(), reglages.batMah(), reglages.batPct());
   locale.charger();
+#if CARTE_TOUR
+  if (reveilProfond) {                               // réveil de veille profonde (minuterie ou BOOT)
+    locale.reprendreDeRtc();
+    lora.reprendreEtat();
+    int64_t dort = epochMs() - endormiMs;            // durée endormie, démarrage compris
+    if (dort < 0 || dort > 7LL * 86400000) dort = 0;
+    secondesSansReleve += (uint32_t)(dort / 1000);
+    secondesSansLora += (uint32_t)(dort / 1000);
+    compteMs = millis() - (uint32_t)(dort % 1000);   // le reste compte au prochain rattrapage
+  }
+#endif
   if (!reglages.journal() && cause != ESP_SLEEP_WAKEUP_TIMER) Serial.println("Journal série désactivé (réactivable depuis le téléphone : Administration)");
   journalActif() = reglages.journal();
   journalf("CaravaneDemo %s — carte %s, n° %s, nom « %s »\n", FIRMWARE_VERSION, CARTE_NOM, idCarte.c_str(), reglages.nomAffiche().c_str());
@@ -1539,7 +1605,14 @@ void setup() {
   uint8_t sda = reglages.capteursSda(), scl = reglages.capteursScl();
   bool busPartage = (sda == BROCHE_OLED_SDA && scl == BROCHE_OLED_SCL);
 
-  if (cause == ESP_SLEEP_WAKEUP_TIMER && peutDormir()) cycleRapide(sda, scl, busPartage);   // ne revient pas
+  if (cause == ESP_SLEEP_WAKEUP_TIMER && peutDormir()) {
+    cycleRapide(sda, scl, busPartage);               // V3 : ne revient pas
+#if CARTE_TOUR
+    ouvrirNvsConfig();                               // tour : revient sur appui d'un bouton (Bluetooth allumé)
+    appliquerComm();
+    return;
+#endif
+  }
 #if !CARTE_TOUR
   if (CARTE_LORA && !locale.appairee()) { appairageActif = true; appairageDebutMs = millis(); }
 #endif
@@ -1558,10 +1631,20 @@ void setup() {
                 (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
   appliquerComm();                                   // Wi-Fi et qualité d'air selon le mode
   ouvrirNvsConfig();
+#if CARTE_TOUR
+  if (!reveilProfond) {                              // BOOT pendant la veille profonde : pas un démarrage
+#endif
   configAPublier("demarrage");
   enregistrerReleve(true);                           // un relevé à chaque démarrage
   rafraichirEcran();                                 // avant le LoRa : la connexion prend quelques secondes
   if (reglages.loraActif()) publierLora();
+#if CARTE_TOUR
+  } else {
+    journalln("Réveil par BOOT : Bluetooth");
+    vbatMv = lireVbat();
+    capteurs.lire();
+  }
+#endif
 #if CARTE_TOUR
   ajusterEcoute(true);
 #endif

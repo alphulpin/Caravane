@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// LiaisonLocale.cpp — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-25
+// LiaisonLocale.cpp — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -64,6 +64,8 @@ void LiaisonLocale::restaurer() {}
 void LiaisonLocale::radioPrise() {}
 uint32_t LiaisonLocale::ecouteMs() const { return 0; }
 void LiaisonLocale::razEcoute() {}
+void LiaisonLocale::sauverEnRtc() {}
+bool LiaisonLocale::reprendreDeRtc() { return false; }
 
 #else
 
@@ -516,8 +518,40 @@ void LiaisonLocale::accepterCandidat() {
   journalln("Liaison locale : carte acceptée, attente de sa prochaine demande");
 }
 
+// Veille profonde de la tour : copie en mémoire RTC (perdue à la coupure ou au redémarrage)
+static constexpr uint32_t MARQUE_RTC = 0x4C4F4331;
+struct CopieRtc {
+  uint32_t marque;
+  uint8_t nb;
+  uint32_t ecouteTotalMs;
+  CarteDistante cartes[LOC_CARTES_MAX];
+};
+RTC_DATA_ATTR static CopieRtc copieRtc = {};
+
+void LiaisonLocale::sauverEnRtc() {
+  if (!CARTE_TOUR) return;
+  copieRtc.nb = _nb;
+  for (uint8_t i = 0; i < _nb; i++) copieRtc.cartes[i] = _cartes[i];
+  copieRtc.ecouteTotalMs = _ecouteTotalMs + (_ecoute ? millis() - _ecouteDebutMs : 0);
+  copieRtc.marque = MARQUE_RTC;
+}
+
+bool LiaisonLocale::reprendreDeRtc() {
+  if (!CARTE_TOUR || copieRtc.marque != MARQUE_RTC || copieRtc.nb != _nb) return false;
+  for (uint8_t i = 0; i < _nb; i++)
+    if (memcmp(copieRtc.cartes[i].serie, _cartes[i].serie, 6)) return false;   // liste changée
+  for (uint8_t i = 0; i < _nb; i++) {
+    _cartes[i] = copieRtc.cartes[i];
+    _cartes[i].recuMs = 0;                         // millis() repart de zéro : l'âge vient de recuLe
+  }
+  _ecouteTotalMs = copieRtc.ecouteTotalMs;
+  _depuisRtc = true;
+  return true;
+}
+
 // Dernières valeurs de chaque carte appairée, relues du journal (après un redémarrage de la tour)
 void LiaisonLocale::restaurer() {
+  if (_depuisRtc) return;
   for (uint8_t i = 0; i < _nb; i++) {
     CarteDistante& c = _cartes[i];
     Releve r;

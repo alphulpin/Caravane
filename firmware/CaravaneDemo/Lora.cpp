@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.cpp — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-25
+// Lora.cpp — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -33,6 +33,8 @@ size_t trameReleve(const Releve& r, uint8_t* t) {
 bool Lora::demarrer(const String&, const String&, const String&) { return false; }
 bool Lora::envoyer(const uint8_t*, size_t, uint8_t) { return false; }
 void Lora::sauverSession() {}
+void Lora::sauverEtat() {}
+void Lora::reprendreEtat() {}
 size_t Lora::chargeMax() { return 0; }
 void Lora::oublier(bool) {}
 bool Lora::connecter() { return false; }
@@ -201,6 +203,7 @@ bool Lora::connecter() {
 bool Lora::envoyer(const uint8_t* donnees, size_t taille, uint8_t port) {
   if (!_pret) return false;
   _etat.quandMs = millis();
+  _etat.quandEpoch = Horloge::valide() ? (uint32_t)Horloge::epoch() : 0;
   if (!connecter()) { _etat.connecte = false; return false; }
   _etat.connecte = true;
   uint32_t attente = noeud.timeUntilUplink();
@@ -264,6 +267,10 @@ void Lora::sauverSession() {
   sessionRtcValide = true;
 }
 
+RTC_DATA_ATTR static EtatLora etatRtc;
+void Lora::sauverEtat() { etatRtc = _etat; }
+void Lora::reprendreEtat() { _etat = etatRtc; _etat.quandMs = 0; }   // millis() repart de zéro
+
 void Lora::oublier(bool aussiNonces) {
   noeud.clearSession();
   sessionRtcValide = false;
@@ -277,10 +284,16 @@ void Lora::oublier(bool aussiNonces) {
   nvs.end();
 }
 
+// (La clé manquante est signalée par l'appelant, qui connaît les réglages.) Sur batterie, la radio est
+// coupée entre deux envois : la session gardée en mémoire compte alors comme connectée.
 String Lora::texteEtat() const {
-  if (!_pret) return _etat.code ? "erreur radio (" + String(_etat.code) + ")" : "clé manquante";
+  if (!_pret) {
+    if (_etat.code == RADIOLIB_ERR_CHIP_NOT_FOUND) return "erreur radio (" + String(_etat.code) + ")";
+    if (_etat.connecte || sessionRtcValide) return "connecté (radio en veille entre deux envois)";
+    return _etat.code ? "non connecté (" + String(_etat.code) + ")" : "pas encore connecté";
+  }
   if (noeud.isActivated()) return "connecté";
-  if (_etat.quandMs == 0) return "pas encore connecté";
+  if (_etat.quandMs == 0 && _etat.quandEpoch == 0) return "pas encore connecté";
   return "non connecté (" + String(_etat.code) + ")";
 }
 

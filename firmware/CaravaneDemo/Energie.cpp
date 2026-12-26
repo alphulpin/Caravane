@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Energie.cpp — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-12
+// Energie.cpp — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -33,14 +33,15 @@ namespace {
 }
 
 namespace Energie {
-  void demarrer() { marqueMs = millis(); }
+  // Réveil d'une veille profonde : le démarrage (depuis millis() = 0) est compté au courant actif
+  void demarrer() { marqueMs = esp_reset_reason() == ESP_RST_DEEPSLEEP ? 0 : millis(); }
   void courant(float mA) { clore(); fond = mA; }
   void ajouter(float mA, uint32_t ms) {
     if (!ms || mA <= 0) return;
     totalMAs += mA * ms / 1000.0;
     if (!isnan(moyenne)) moyenne += mA * (ms / 1000.0f) / TAU_S;   // charge étalée sur la constante de temps
   }
-  void veilleProfonde(uint32_t s) { clore(); segment(I_VEILLE, s * 1000.0); fond = I_ACTIF; }
+  void veilleProfonde(uint32_t s, float mA) { clore(); segment(mA, s * 1000.0); fond = I_ACTIF; }
   float totalMah() { clore(); return (float)(totalMAs / 3600.0); }
   uint32_t dureeS() { clore(); return (uint32_t)(dureeMs / 1000.0); }
   float moyenneMa() { clore(); return isnan(moyenne) ? fond : moyenne; }

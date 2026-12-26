@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Config.h — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-25
+// Config.h — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -48,6 +48,7 @@ constexpr uint32_t AFFICHAGE_TOUR_S = 60;    // l'écran se met à jour chaque m
 // Courants estimés (mA) pour l'estimateur de consommation (Energie.h) : ordres de grandeur, à
 // corriger d'après une mesure réelle
 constexpr float I_ACTIF = 32.0f, I_BLE = 8.0f, I_WIFI = 70.0f, I_VEILLE = 0.6f;
+constexpr float I_VEILLE_PROFONDE = 0.06f;   // tour entre deux réveils (estimation : puce ~10 µA, reste de la carte)
 constexpr float I_ECOUTE = 5.3f, I_EMISSION = 45.0f;      // radio SX1262 : réception, émission 14 dBm
 constexpr float I_EPD = 5.0f;                             // e-paper pendant un rafraîchissement
 constexpr uint32_t EPD_PARTIEL_MS = 800, EPD_COMPLET_MS = 3000;
@@ -117,7 +118,7 @@ constexpr int8_t BROCHE_BOUTON2 = -1;
 #define NOM_DEFAUT "Hello world"          // affiché tant que la carte n'a pas de nom
 #define SB_TABLE_DEFAUT "caravane_releves"
 #define SB_TABLE_CONFIG "caravane_config"   // configuration publiée au démarrage, à chaque changement et chaque jour
-#define FIRMWARE_VERSION "0.17.1"
+#define FIRMWARE_VERSION "0.18.0"
 // Mise à jour sans câble : seuls les fichiers publiés dans les versions du dépôt sont acceptés
 #define MAJ_URL_PREFIXE "https://github.com/alphulpin/Caravane/releases/download/"
 constexpr uint32_t CONFIG_PERIODE_S = 24UL * 3600;  // battement de cœur de la configuration

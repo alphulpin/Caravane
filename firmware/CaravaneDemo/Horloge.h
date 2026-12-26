@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Horloge.h — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-25
+// Horloge.h — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -25,8 +25,8 @@ public:
     if (epoch < 1700000000LL) return false;      // valeur absente ou fantaisiste
     timeval tv = { (time_t)epoch, 0 };
     settimeofday(&tv, nullptr);
-    s_corrigeLe = (time_t)epoch;                 // la correction de dérive repart d'ici
-    s_reste = 0;
+    e.corrigeLe = (time_t)epoch;                 // la correction de dérive repart d'ici
+    e.reste = 0;
     return true;
   }
 
@@ -36,54 +36,54 @@ public:
   static bool recaler(int64_t epoch) {
     if (epoch > 100000000000LL) epoch /= 1000;
     if (epoch < 1700000000LL) return false;
-    if (valide() && s_reference && epoch > s_reference) {
+    if (valide() && e.reference && epoch > e.reference) {
       corriger();
-      s_cumulEcart += (double)time(nullptr) - s_reste - (double)epoch;   // > 0 : l'horloge avance
-      s_cumulDuree += epoch - s_reference;
-      if (s_cumulDuree >= 3 * 3600) {
-        float ppm = s_ppm + 0.7f * (float)(s_cumulEcart / (double)s_cumulDuree * 1e6);
+      e.cumulEcart += (double)time(nullptr) - e.reste - (double)epoch;   // > 0 : l'horloge avance
+      e.cumulDuree += epoch - e.reference;
+      if (e.cumulDuree >= 3 * 3600) {
+        float ppm = e.ppm + 0.7f * (float)(e.cumulEcart / (double)e.cumulDuree * 1e6);
         ppm = constrain(ppm, -20000.0f, 20000.0f);
-        s_cumulEcart = 0;
-        s_cumulDuree = 0;
-        if (fabsf(ppm - s_ppm) >= 5) {
-          s_ppm = ppm;
+        e.cumulEcart = 0;
+        e.cumulDuree = 0;
+        if (fabsf(ppm - e.ppm) >= 5) {
+          e.ppm = ppm;
           Preferences p;
           p.begin("horloge", false);
-          p.putFloat("ppm", s_ppm);
+          p.putFloat("ppm", e.ppm);
           p.end();
         }
       }
     }
-    s_reference = epoch;
+    e.reference = epoch;
     return regler(epoch);
   }
 
   // Rattrape la dérive mesurée ; à appeler régulièrement (la tour : à chaque minute)
   static void corriger() {
-    if (!valide() || s_ppm == 0) return;
+    if (!valide() || e.ppm == 0) return;
     time_t t = time(nullptr);
-    if (!s_corrigeLe) { s_corrigeLe = t; return; }
-    int32_t ecoule = (int32_t)(t - s_corrigeLe);
+    if (!e.corrigeLe) { e.corrigeLe = t; return; }
+    int32_t ecoule = (int32_t)(t - e.corrigeLe);
     if (ecoule < 30) return;
-    s_reste += ecoule * (double)s_ppm * 1e-6;
-    s_corrigeLe = t;
-    if (fabs(s_reste) < 1.0) return;
-    int32_t pas = (int32_t)s_reste;              // secondes entières, vers zéro
+    e.reste += ecoule * (double)e.ppm * 1e-6;
+    e.corrigeLe = t;
+    if (fabs(e.reste) < 1.0) return;
+    int32_t pas = (int32_t)e.reste;              // secondes entières, vers zéro
     timeval tv;
     gettimeofday(&tv, nullptr);                  // garde les microsecondes
     tv.tv_sec -= pas;
     settimeofday(&tv, nullptr);
-    s_corrigeLe -= pas;
-    s_reste -= pas;
+    e.corrigeLe -= pas;
+    e.reste -= pas;
   }
 
   static void chargerDerive() {
     Preferences p;
     p.begin("horloge", true);
-    s_ppm = p.getFloat("ppm", 0);
+    e.ppm = p.getFloat("ppm", 0);
     p.end();
   }
-  static float derivePpm() { return s_ppm; }
+  static float derivePpm() { return e.ppm; }
 
   static bool valide()      { return time(nullptr) > 1700000000; }
 
@@ -112,10 +112,14 @@ public:
   }
 
 private:
-  static inline float s_ppm = 0;                 // dérive mesurée (millionièmes ; > 0 : avance)
-  static inline double s_reste = 0;              // correction due, pas encore appliquée (s)
-  static inline time_t s_corrigeLe = 0;          // dernière correction (ou mise à l'heure)
-  static inline int64_t s_reference = 0;         // dernière mise à l'heure par une source sûre
-  static inline double s_cumulEcart = 0;         // écarts constatés depuis la dernière mesure (s)
-  static inline int64_t s_cumulDuree = 0;        // durée couverte par ces écarts (s)
+  // État de la correction, en mémoire RTC : gardé pendant la veille profonde (Horloge.cpp)
+  struct Etat {
+    float ppm;                     // dérive mesurée (millionièmes ; > 0 : avance)
+    double reste;                  // correction due, pas encore appliquée (s)
+    time_t corrigeLe;              // dernière correction (ou mise à l'heure)
+    int64_t reference;             // dernière mise à l'heure par une source sûre
+    double cumulEcart;             // écarts constatés depuis la dernière mesure (s)
+    int64_t cumulDuree;            // durée couverte par ces écarts (s)
+  };
+  static Etat e;
 };

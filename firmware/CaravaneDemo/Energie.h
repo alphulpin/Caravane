@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Energie.h — firmware CaravaneDemo, version 0.17.1 — dernière modification : 2026-12-12
+// Energie.h — firmware CaravaneDemo, version 0.18.0 — dernière modification : 2026-12-26
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -23,7 +23,7 @@ namespace Energie {
   void demarrer();                        // au démarrage (après une veille profonde : déjà comptée)
   void courant(float mA);                 // courant de fond à partir de maintenant
   void ajouter(float mA, uint32_t ms);    // impulsion, en plus du courant de fond
-  void veilleProfonde(uint32_t s);        // V3 : veille à venir, comptée d'avance
+  void veilleProfonde(uint32_t s, float mA = I_VEILLE);   // veille à venir, comptée d'avance
   float totalMah();                       // depuis la mise sous tension ou la remise à zéro
   uint32_t dureeS();
   float moyenneMa();                      // moyenne glissante (constante de temps 1 h)
