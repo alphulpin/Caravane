@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Ecran.h — firmware CaravaneDemo, version 0.18.1 — dernière modification : 2026-12-25
+// Ecran.h — firmware CaravaneDemo, version 0.19.0 — dernière modification : 2026-12-27
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -76,6 +76,9 @@ public:
   // Coupe l'AHT20 et les périphériques avant la veille ; garderRadio : la radio reste alimentée
   // (écoute de la liaison locale pendant la veille légère)
   void eteindre(bool garderRadio = false);
+  // Pendant que l'e-paper se rafraîchit (broche BUSY), l'ESP32 attend en veille légère au lieu de
+  // tourner à vide. Pas avec le Bluetooth ou le Wi-Fi allumés.
+  void permettreSommeil(bool oui);
   void sommeil(bool actif) { _endormi = actif; }   // l'e-paper garde son image : rien à éteindre
   bool endormi() const { return _endormi; }
   // Interface des écrans OLED : sans effet sur l'e-paper (trop lent pour être redessiné chaque seconde)

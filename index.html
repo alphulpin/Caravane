@@ -595,6 +595,10 @@ function afficherEnergie(m){
       total += a[1];
       return (noms[k] || k) + " : " + a[0] + " × " + fr(a[1] / a[0] / 1000, 2) + " s";
     });
+    // Détail (firmware 0.19) : envois LoRaWAN pendant les relevés, démarrages avant le programme
+    const lo = en.lora_envoi, de = en.demarrage;
+    if (lo && lo[0]) lignes.push("<small>dont LoRaWAN : " + lo[0] + " × " + fr(lo[1] / lo[0] / 1000, 2) + " s</small>");
+    if (de && de[0]) { total += de[1]; lignes.push("démarrages : " + de[0] + " × " + fr(de[1] / de[0] / 1000, 2) + " s"); }
     const part = en.depuis_s ? " (" + fr(100 * total / 1000 / en.depuis_s, 1) + " % du temps)" : "";
     $("enReveils").innerHTML = (lignes.length ? lignes.join("<br>") : "aucun réveil compté") + "<br><small>éveillée " + fr(total / 1000 / 60, 1) + " min en tout" + part + "</small>";
   }

@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// EcranTour.cpp — firmware CaravaneDemo, version 0.18.1 — dernière modification : 2026-12-25
+// EcranTour.cpp — firmware CaravaneDemo, version 0.19.0 — dernière modification : 2026-12-27
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -17,6 +17,8 @@
 #include <GxEPD2_BW.h>
 #include <U8g2_for_Adafruit_GFX.h>
 #include "driver/gpio.h"
+#include "esp_sleep.h"
+#include "Energie.h"
 
 static GxEPD2_BW<GxEPD2_420_GYE042A87, GxEPD2_420_GYE042A87::HEIGHT> epd(
     GxEPD2_420_GYE042A87(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
@@ -25,6 +27,24 @@ static U8G2_FOR_ADAFRUIT_GFX u8f;
 // L'e-paper a déjà reçu une image depuis la mise sous tension : le rafraîchissement partiel est
 // alors possible (la mémoire RTC n'est remise à zéro qu'à la mise sous tension ou au redémarrage).
 RTC_DATA_ATTR static bool epdInitialise = false;
+
+// Attente de l'e-paper (appelée par GxEPD2 tant que BUSY est haut) : veille légère jusqu'à ce que
+// BUSY retombe (100 ms au plus, GxEPD2 vérifie ensuite lui-même)
+static bool sommeilEpd = false;
+static void attenteEpd(const void*) {
+  if (!sommeilEpd) { delay(1); return; }
+  float avant = Energie::fondActuel();
+  Energie::courant(I_VEILLE);
+  gpio_wakeup_enable((gpio_num_t)EPD_BUSY, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_sleep_enable_timer_wakeup(100000);
+  esp_light_sleep_start();
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+  gpio_wakeup_disable((gpio_num_t)EPD_BUSY);
+  Energie::courant(avant);
+}
+void Ecran::permettreSommeil(bool oui) { sommeilEpd = oui; }
 
 static const char* JOURS[] = { "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi" };
 static const char* MOIS[] = { "janvier", "février", "mars", "avril", "mai", "juin", "juillet",
@@ -58,6 +78,7 @@ void Ecran::demarrer(bool, bool capteurs) {
   SPI.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS);
   epd.epd2.selectSPI(SPI, SPISettings(4000000, MSBFIRST, SPI_MODE0));
   epd.init(0, !epdInitialise, 2, false);           // 0 : pas de diagnostic sur le port série
+  epd.epd2.setBusyCallback(attenteEpd);
   epd.setRotation(0);
   u8f.begin(epd);
   _endormi = false;

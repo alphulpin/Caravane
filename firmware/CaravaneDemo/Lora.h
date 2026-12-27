@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.h — firmware CaravaneDemo, version 0.18.1 — dernière modification : 2026-12-26
+// Lora.h — firmware CaravaneDemo, version 0.19.0 — dernière modification : 2026-12-27
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -45,6 +45,9 @@ public:
   void sauverSession();
   // Tour : état du dernier envoi copié en mémoire RTC avant la veille profonde, repris au réveil
   void sauverEtat();
+  // Attentes de l'envoi (délais avant les fenêtres de réception, ~5 s chez TTN) en veille légère.
+  // Pas avec le Bluetooth ou le Wi-Fi allumés.
+  void permettreSommeil(bool oui);
   void reprendreEtat();
   // Oublie la session ; avec aussiNonces, oublie aussi les nonces (nouvelle clé : la carte repart
   // de zéro, il faut alors aussi réinitialiser les nonces de l'appareil dans TTN)

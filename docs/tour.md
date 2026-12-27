@@ -44,6 +44,7 @@ RockBase NM-EPD-420-BW : ESP32-S3R8 (16 Mo flash, PSRAM octale), e-paper GYE042A
 
 - Sur batterie : réveil au début de chaque minute pour l'écran **seulement** (heure, dernières valeurs : rafraîchissement partiel ; l'AHT20, la mesure de la batterie et la radio restent coupés).
 - **Veille profonde** entre deux réveils (0.18.0) : la veille légère (0.12.1 à 0.17) coûtait à elle seule l'essentiel de la consommation (~6 mA en moyenne ; 0.17 n'avait gagné que 7 %). La puce redémarre à chaque réveil (~0,3 s) ; ce qui doit durer est gardé en mémoire RTC : suivi et fenêtres apprises des cartes, dernières valeurs, session et dernier envoi LoRaWAN, compteurs, dérive de l'horloge, minute de l'écran (le rafraîchissement reste partiel). La veille reste **légère** pendant l'écoute des cartes (la radio reste allumée et une trame reçue réveille la tour), sans heure, pendant un appairage, sur une autre page que l'accueil ou avec un message affiché. Réveil pour une fenêtre d'écoute : 1 s plus tôt, pour le redémarrage.
+- Réveils plus économes (0.19.0) : processeur à **80 MHz** pendant les réveils de veille (240 MHz dès le Bluetooth) ; **veille légère** pendant que l'e-paper se rafraîchit (réveil quand sa broche BUSY retombe) et pendant les attentes de l'envoi LoRaWAN (délai de ~5 s avant la fenêtre RX1 chez TTN, puis RX2 ; pas pendant les fenêtres elles-mêmes, où l'interruption d'une trame reçue serait manquée). Mesures de la 0.18.1 : écran 0,81 s, relevé 7,7 s par réveil. Si l'heure ne revient plus du réseau (« LoRa : heure reçue » absent du journal), soupçonner d'abord ces attentes.
 - En veille profonde, seul **BOOT** réveille la tour (USER n'est pas une broche RTC) : appuyer sur BOOT pour le Bluetooth, puis USER pour les pages. Ce réveil n'est pas un démarrage : ni relevé, ni configuration publiée.
 - Téléversement par USB : le port USB de l'ESP32-S3 disparaît pendant la veille profonde. Appuyer sur BOOT juste avant (la tour reste alors éveillée 5 min), ou téléverser par OTA.
 - **Relevé** de la tour (AHT20 alimenté le temps de la mesure, batterie ; enregistré en flash, envoyé en LoRaWAN toutes les `veille_s`) : depuis 0.17.0, juste après l'écoute des cartes du quart d'heure, quand la tour est déjà réveillée et que la radio vient de servir. Sans carte suivie (ou en écoute continue), au réveil de la minute, au plus tard 15 min après le précédent.
@@ -81,6 +82,10 @@ Réglages par Bluetooth (en attendant leur place dans le client web) :
   radio à l'écoute) et les impulsions (émissions, rafraîchissements de l'écran). Les courants sont des
   ordres de grandeur (`Config.h`, `I_*`) : à corriger après une mesure au multimètre. La section
   Énergie du client web affiche la moyenne sur 1 h, le total et l'autonomie estimée.
+- **Courants** (0.19.0) : éveillée 50 mA à 240 MHz, 28 mA à 80 MHz, recalés sur la décharge réelle de la
+  0.18.1 (~2,8 mA mesurés pour 1,4 mA estimés). Le démarrage après une veille profonde, avant le programme,
+  est mesuré (durée de la veille au-delà de celle prévue) et compté ; le client l'affiche avec les réveils,
+  ainsi que la part des relevés passée à l'envoi LoRaWAN.
 - **Réveils pendant la veille** (0.17.0) : nombre et durée éveillée de chaque sorte de réveil (écran,
   relevés, trames reçues, ouvertures et fermetures de fenêtres d'écoute) et part du temps passé radio
   allumée, depuis le démarrage ou la remise à zéro de l'estimation : à comparer avec la consommation

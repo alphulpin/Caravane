@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Energie.h — firmware CaravaneDemo, version 0.18.1 — dernière modification : 2026-12-26
+// Energie.h — firmware CaravaneDemo, version 0.19.0 — dernière modification : 2026-12-27
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -22,6 +22,7 @@ enum class Niveau : uint8_t { Externe, Normal, Economie, Critique };
 namespace Energie {
   void demarrer();                        // au démarrage (après une veille profonde : déjà comptée)
   void courant(float mA);                 // courant de fond à partir de maintenant
+  float fondActuel();                     // courant de fond en cours
   void ajouter(float mA, uint32_t ms);    // impulsion, en plus du courant de fond
   void veilleProfonde(uint32_t s, float mA = I_VEILLE);   // veille à venir, comptée d'avance
   float totalMah();                       // depuis la mise sous tension ou la remise à zéro

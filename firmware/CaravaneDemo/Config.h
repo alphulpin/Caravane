@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Config.h — firmware CaravaneDemo, version 0.18.1 — dernière modification : 2026-12-26
+// Config.h — firmware CaravaneDemo, version 0.19.0 — dernière modification : 2026-12-27
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -47,7 +47,9 @@ constexpr uint8_t BROCHE_CODEC_EN = 44, BROCHE_AMPLI_EN = 41;
 constexpr uint32_t AFFICHAGE_TOUR_S = 60;    // l'écran se met à jour chaque minute (heure)
 // Courants estimés (mA) pour l'estimateur de consommation (Energie.h) : ordres de grandeur, à
 // corriger d'après une mesure réelle
-constexpr float I_ACTIF = 32.0f, I_BLE = 8.0f, I_WIFI = 70.0f, I_VEILLE = 0.6f;
+// Éveillée : 50 mA à 240 MHz, 28 mA à 80 MHz (veille sur batterie) ; recalé en 0.19.0 sur la décharge
+// mesurée (0.18.1 : ~2,8 mA réels pour 1,4 mA estimés avec 32 mA)
+constexpr float I_ACTIF = 50.0f, I_ACTIF_LENT = 28.0f, I_BLE = 8.0f, I_WIFI = 70.0f, I_VEILLE = 0.6f;
 constexpr float I_VEILLE_PROFONDE = 0.06f;   // tour entre deux réveils (estimation : puce ~10 µA, reste de la carte)
 constexpr float I_ECOUTE = 5.3f, I_EMISSION = 45.0f;      // radio SX1262 : réception, émission 14 dBm
 constexpr float I_EPD = 5.0f;                             // e-paper pendant un rafraîchissement
@@ -74,6 +76,7 @@ constexpr uint8_t DEFAUT_CAPTEURS_SCL = 42;   // J3 broche 16
 constexpr uint8_t DEFAUT_SECTEUR      = 7;    // J2 broche 12
 constexpr int8_t  BROCHE_LORA_EN  = -1;       // radio toujours alimentée
 constexpr float I_ACTIF = 50.0f, I_BLE = 8.0f, I_WIFI = 70.0f, I_VEILLE = 0.03f;   // veille profonde
+constexpr float I_ACTIF_LENT = I_ACTIF;
 constexpr float I_ECOUTE = 5.3f, I_EMISSION = 45.0f, I_EPD = 0.0f;
 constexpr uint32_t EPD_PARTIEL_MS = 0, EPD_COMPLET_MS = 0;
 #else
@@ -98,6 +101,7 @@ constexpr uint8_t DEFAUT_CAPTEURS_SCL = 15;
 constexpr uint8_t DEFAUT_SECTEUR      = 32;   // broche RTC : peut réveiller la carte
 constexpr int8_t  BROCHE_LORA_EN  = -1;
 constexpr float I_ACTIF = 60.0f, I_BLE = 10.0f, I_WIFI = 80.0f, I_VEILLE = 0.05f;
+constexpr float I_ACTIF_LENT = I_ACTIF;
 constexpr float I_ECOUTE = 0.0f, I_EMISSION = 0.0f, I_EPD = 0.0f;
 constexpr uint32_t EPD_PARTIEL_MS = 0, EPD_COMPLET_MS = 0;
 #endif
@@ -118,7 +122,7 @@ constexpr int8_t BROCHE_BOUTON2 = -1;
 #define NOM_DEFAUT "Hello world"          // affiché tant que la carte n'a pas de nom
 #define SB_TABLE_DEFAUT "caravane_releves"
 #define SB_TABLE_CONFIG "caravane_config"   // configuration publiée au démarrage, à chaque changement et chaque jour
-#define FIRMWARE_VERSION "0.18.1"
+#define FIRMWARE_VERSION "0.19.0"
 // Mise à jour sans câble : seuls les fichiers publiés dans les versions du dépôt sont acceptés
 #define MAJ_URL_PREFIXE "https://github.com/alphulpin/Caravane/releases/download/"
 constexpr uint32_t CONFIG_PERIODE_S = 24UL * 3600;  // battement de cœur de la configuration

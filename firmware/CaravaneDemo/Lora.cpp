@@ -1,5 +1,5 @@
 // ==== Caravane =======================================================================
-// Lora.cpp — firmware CaravaneDemo, version 0.18.1 — dernière modification : 2026-12-26
+// Lora.cpp — firmware CaravaneDemo, version 0.19.0 — dernière modification : 2026-12-27
 // Auteur : Alexandre Phulpin (développement assisté par Claude)
 // Dépôt : https://github.com/alphulpin/Caravane
 // ====
@@ -34,6 +34,7 @@ bool Lora::demarrer(const String&, const String&, const String&) { return false;
 bool Lora::envoyer(const uint8_t*, size_t, uint8_t) { return false; }
 void Lora::sauverSession() {}
 void Lora::sauverEtat() {}
+void Lora::permettreSommeil(bool) {}
 void Lora::reprendreEtat() {}
 size_t Lora::chargeMax() { return 0; }
 void Lora::oublier(bool) {}
@@ -49,6 +50,9 @@ String Lora::texteEtat() const { return "absent (carte sans LoRa)"; }
 #include <RadioLib.h>
 #include <SPI.h>
 #include <Preferences.h>
+#include "esp_sleep.h"
+#include "Energie.h"
+static void attenteLora(RadioLibTime_t ms);
 
 // SX1262 sur SPI (SCK 9, MISO 11, MOSI 10), NSS 8, DIO1 14, RESET 12, BUSY 13 : mêmes broches sur
 // la Heltec V3 et sur la tour (module HT-RA62). Sur la tour, l'écran e-paper occupe le bus SPI
@@ -134,6 +138,7 @@ bool Lora::demarrer(const String& devEuiHex, const String& joinEuiHex, const Str
   int16_t e;
   // LoRaWAN 1.0.x : une seule clé (AppKey), nwkKey = NULL
   e = noeud.beginOTAA(hexVersU64(joinEuiHex), hexVersU64(devEuiHex), nullptr, appKey);
+  noeud.setSleepFunction(attenteLora);
   if (e != RADIOLIB_ERR_NONE) {
     journalf("LoRa : identifiants refusés (code %d)\n", e);
     _etat.code = e;
@@ -268,6 +273,24 @@ void Lora::sauverSession() {
 }
 
 RTC_DATA_ATTR static EtatLora etatRtc;
+
+// Attente demandée par RadioLib (précise à 1 ms près) : veille légère jusqu'à 8 ms avant la fin, puis
+// attente active. Seulement pour les longues attentes (délais RX1/RX2, émission longue) : pendant une
+// fenêtre de réception (< 500 ms), l'interruption DIO1 d'une trame reçue serait manquée en veille.
+static bool sommeilLora = false;
+static void attenteLora(RadioLibTime_t ms) {
+  uint32_t debut = micros();
+  if (sommeilLora && ms >= 500) {
+    float avant = Energie::fondActuel();
+    Energie::courant(I_VEILLE);
+    esp_sleep_enable_timer_wakeup((uint64_t)(ms - 8) * 1000ULL);
+    esp_light_sleep_start();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+    Energie::courant(avant);
+  }
+  while (micros() - debut < ms * 1000UL) delayMicroseconds(50);
+}
+void Lora::permettreSommeil(bool oui) { sommeilLora = oui; }
 void Lora::sauverEtat() { etatRtc = _etat; }
 void Lora::reprendreEtat() { _etat = etatRtc; _etat.quandMs = 0; }   // millis() repart de zéro
 
